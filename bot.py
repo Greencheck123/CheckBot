@@ -3,7 +3,6 @@ from __future__ import annotations
 import asyncio
 import os
 import re
-import uuid
 from datetime import datetime
 from decimal import Decimal, InvalidOperation
 from pathlib import Path
@@ -11,31 +10,28 @@ from urllib.parse import urlsplit
 
 from aiogram import Bot, Dispatcher, F
 from aiogram.client.session.aiohttp import AiohttpSession
-from aiogram.filters import Command, CommandStart
 from aiogram.exceptions import TelegramNetworkError
-from aiogram.utils.backoff import BackoffConfig
+from aiogram.filters import Command, CommandStart
 from aiogram.fsm.context import FSMContext
 from aiogram.fsm.state import State, StatesGroup
 from aiogram.types import (
     CallbackQuery,
-    FSInputFile,
     InlineKeyboardButton,
     InlineKeyboardMarkup,
     Message,
 )
+from aiogram.utils.backoff import BackoffConfig
 from dotenv import load_dotenv
-
-from receipt_generator import generate_order_image, get_mockup_label
 
 
 BASE_DIR = Path(__file__).resolve().parent
-OUTPUT_DIR = BASE_DIR / "generated"
-OUTPUT_DIR.mkdir(exist_ok=True)
 
 # Always load the .env file beside this bot.py and override stale values
 # inherited from Windows or the IDE.
 load_dotenv(BASE_DIR / ".env", override=True)
 BOT_TOKEN = os.getenv("BOT_TOKEN", "").strip()
+
+
 def resolve_telegram_proxy() -> tuple[str | None, str | None]:
     """Use the explicit bot proxy first, then standard proxy environment variables."""
     names = (
@@ -122,6 +118,10 @@ def parse_amount(raw: str) -> Decimal | None:
     return amount.quantize(Decimal("0.01"))
 
 
+def format_money(amount: Decimal) -> str:
+    return f"{amount:,.2f}".replace(",", " ").replace(".", ",") + " ₽"
+
+
 def validate_order_number(raw: str) -> str | None:
     value = raw.strip()
     if not value or len(value) > 40:
@@ -153,13 +153,33 @@ async def clear_state(state: FSMContext) -> None:
 async def ask_amount(message: Message, state: FSMContext) -> None:
     await state.set_state(OrderForm.amount)
     await message.answer(
-        "Введи сумму для демонстрационного макета, например: 306 или 306,50"
+        "Введи сумму заказа, например: 306 или 306,50"
     )
 
 
 async def begin_creation(message: Message, state: FSMContext) -> None:
     await clear_state(state)
     await ask_amount(message, state)
+
+
+def build_order_summary(
+    amount: Decimal,
+    order_number: str,
+    order_datetime: datetime,
+) -> str:
+    """Build a plain-text order summary, not a payment or fiscal receipt."""
+    return (
+        "🧾 СВОДКА ЗАКАЗА\n"
+        "━━━━━━━━━━━━━━━━━━\n"
+        f"Номер заказа: {order_number}\n"
+        f"Дата: {order_datetime.strftime('%d.%m.%Y')}\n"
+        f"Время: {order_datetime.strftime('%H:%M')}\n"
+        "━━━━━━━━━━━━━━━━━━\n"
+        f"Сумма заказа: {format_money(amount)}\n"
+        "Статус оплаты: не проверяется ботом\n\n"
+        "Это информационная сводка заказа, а не кассовый чек "
+        "и не подтверждение платежа."
+    )
 
 
 async def main() -> None:
@@ -218,11 +238,10 @@ async def main() -> None:
         async def command_start(message: Message, state: FSMContext) -> None:
             await clear_state(state)
             await message.answer(
-                "Привет! Я создаю демонстрационные PNG-макеты заказов.\n\n"
+                "Привет! Я отправляю текстовую сводку заказа.\n\n"
                 "Отправь /create, введи сумму и номер заказа, затем выбери "
-                "автоматическую или ручную дату и время.\n\n"
-                "Это самостоятельный демонстрационный макет: он не является "
-                "фискальным чеком и не подтверждает оплату или покупку."
+                "дату и время. В ответ я пришлю обычное текстовое сообщение.\n\n"
+                "Сводка не является кассовым чеком и не подтверждает оплату."
             )
 
         @dp.message(Command("create"))
@@ -233,7 +252,7 @@ async def main() -> None:
         async def command_cancel(message: Message, state: FSMContext) -> None:
             await clear_state(state)
             await message.answer(
-                "Создание отменено. Для нового макета отправь /create."
+                "Создание сводки отменено. Для новой отправь /create."
             )
 
         @dp.message(OrderForm.amount)
@@ -272,7 +291,7 @@ async def main() -> None:
                 reply_markup=date_choice_keyboard(),
             )
 
-        async def finish_generation(
+        async def send_order_summary(
             target_message: Message,
             state: FSMContext,
             order_datetime: datetime,
@@ -280,47 +299,16 @@ async def main() -> None:
             data = await state.get_data()
             amount = Decimal(data["amount"])
             order_number = data["order_number"]
-
-            safe_order = re.sub(
-                r"[^\w.-]",
-                "_",
-                order_number,
-                flags=re.UNICODE,
-            )[:24]
-            output_path = OUTPUT_DIR / (
-                f"order_{safe_order}_{target_message.chat.id}_"
-                f"{uuid.uuid4().hex[:8]}.png"
-            )
-
             await state.clear()
 
-            try:
-                generate_order_image(
-                    amount=amount,
-                    order_number=order_number,
-                    order_datetime=order_datetime,
-                    output_path=output_path,
-                )
-                await target_message.answer_document(
-                    FSInputFile(output_path, filename="order_mockup_demo.png"),
-                    caption=(
-                        f"{get_mockup_label()}. Не является фискальным чеком "
-                        "и не подтверждает оплату или покупку."
-                    ),
-                )
-            except Exception as exc:
-                print(
-                    f"Image generation error: {type(exc).__name__}: {exc}"
-                )
-                await target_message.answer(
-                    "Не удалось создать PNG. Проверь файлы проекта "
-                    "и попробуй ещё раз."
-                )
-            finally:
-                output_path.unlink(missing_ok=True)
-
+            summary = build_order_summary(
+                amount=amount,
+                order_number=order_number,
+                order_datetime=order_datetime,
+            )
+            await target_message.answer(summary)
             await target_message.answer(
-                "Готово. Для следующего макета отправь /create."
+                "Готово. Для следующей сводки отправь /create."
             )
 
         @dp.callback_query(
@@ -338,13 +326,13 @@ async def main() -> None:
                 await clear_state(state)
                 if callback.message:
                     await callback.message.edit_text(
-                        "Создание отменено. Для нового макета отправь /create."
+                        "Создание сводки отменено. Для новой отправь /create."
                     )
                 return
 
             if choice == "now":
                 if callback.message:
-                    await finish_generation(
+                    await send_order_summary(
                         callback.message,
                         state,
                         datetime.now(),
@@ -371,12 +359,12 @@ async def main() -> None:
                 )
                 return
 
-            await finish_generation(message, state, value)
+            await send_order_summary(message, state, value)
 
         @dp.message()
         async def fallback(message: Message) -> None:
             await message.answer(
-                "Для создания макета отправь /create. Для отмены — /cancel."
+                "Для создания текстовой сводки отправь /create. Для отмены — /cancel."
             )
 
         print("Bot polling started. Press Ctrl+C to stop.")
