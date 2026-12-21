@@ -6,9 +6,9 @@ Telegram bot that generates an illustrative order-slip PNG. It is an original de
 
 1. Open PowerShell in this folder.
 2. Run `py -m venv .venv`.
-3. Install dependencies with ` .\.venv\Scripts\python.exe -m pip install -r requirements.txt`.
+3. Install dependencies with `.\.venv\Scripts\python.exe -m pip install -r requirements.txt`.
 4. Copy `.env.example` to `.env` and add your current Telegram bot token. Never commit `.env` to GitHub.
-5. Start with ` .\.venv\Scripts\python.exe bot.py`.
+5. Start with `.\.venv\Scripts\python.exe bot.py`.
 
 If this computer uses HAPP-Xray and aiogram cannot reach Telegram, add the local proxy URL shown in HAPP-Xray to `.env`, for example `TELEGRAM_PROXY=socks5://127.0.0.1:YOUR_SOCKS_PORT`. Use the actual listener type and port displayed by HAPP-Xray.
 
