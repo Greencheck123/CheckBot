@@ -7,10 +7,13 @@ import uuid
 from datetime import datetime
 from decimal import Decimal, InvalidOperation
 from pathlib import Path
+from urllib.parse import urlsplit
 
 from aiogram import Bot, Dispatcher, F
 from aiogram.client.session.aiohttp import AiohttpSession
 from aiogram.filters import Command, CommandStart
+from aiogram.exceptions import TelegramNetworkError
+from aiogram.utils.backoff import BackoffConfig
 from aiogram.fsm.context import FSMContext
 from aiogram.fsm.state import State, StatesGroup
 from aiogram.types import (
@@ -33,7 +36,43 @@ OUTPUT_DIR.mkdir(exist_ok=True)
 # inherited from Windows or the IDE.
 load_dotenv(BASE_DIR / ".env", override=True)
 BOT_TOKEN = os.getenv("BOT_TOKEN", "").strip()
-TELEGRAM_PROXY = os.getenv("TELEGRAM_PROXY", "").strip() or None
+def resolve_telegram_proxy() -> tuple[str | None, str | None]:
+    """Use the explicit bot proxy first, then standard proxy environment variables."""
+    names = (
+        "TELEGRAM_PROXY",
+        "HTTPS_PROXY",
+        "https_proxy",
+        "ALL_PROXY",
+        "all_proxy",
+        "HTTP_PROXY",
+        "http_proxy",
+    )
+    for name in names:
+        value = os.getenv(name, "").strip()
+        if value:
+            return value, name
+    return None, None
+
+
+def safe_proxy_label(proxy_url: str) -> str:
+    """Describe a proxy without revealing embedded usernames or passwords."""
+    try:
+        parts = urlsplit(proxy_url)
+        host = parts.hostname or "unknown-host"
+        port = f":{parts.port}" if parts.port else ""
+        scheme = parts.scheme or "proxy"
+        return f"{scheme}://{host}{port}"
+    except ValueError:
+        return "configured (URL could not be parsed)"
+
+
+TELEGRAM_PROXY, TELEGRAM_PROXY_SOURCE = resolve_telegram_proxy()
+POLLING_BACKOFF = BackoffConfig(
+    min_delay=2.0,
+    max_delay=30.0,
+    factor=1.6,
+    jitter=0.2,
+)
 
 
 class OrderForm(StatesGroup):
@@ -130,12 +169,48 @@ async def main() -> None:
             "BOT_TOKEN=токен_от_BotFather"
         )
 
+    if TELEGRAM_PROXY:
+        print(
+            f"Telegram proxy: {safe_proxy_label(TELEGRAM_PROXY)} "
+            f"(source: {TELEGRAM_PROXY_SOURCE})"
+        )
+    else:
+        print(
+            "Telegram proxy: not configured; using the Windows/HAPP-Xray "
+            "network route directly."
+        )
+        print(
+            "If getMe works but getUpdates disconnects, set TELEGRAM_PROXY "
+            "to the local HTTP or SOCKS5 listener shown in HAPP-Xray."
+        )
+
     session = AiohttpSession(proxy=TELEGRAM_PROXY, timeout=90)
     bot = Bot(token=BOT_TOKEN, session=session)
     dp = Dispatcher()
 
     try:
-        me = await bot.get_me()
+        me = None
+        for attempt in range(1, 6):
+            try:
+                me = await bot.get_me()
+                break
+            except TelegramNetworkError as exc:
+                if attempt == 5:
+                    print(
+                        "Could not connect to Telegram after 5 attempts: "
+                        f"{type(exc).__name__}: {exc}"
+                    )
+                    raise
+                delay = min(2 ** (attempt - 1), 12)
+                print(
+                    f"Telegram connection attempt {attempt}/5 failed "
+                    f"({type(exc).__name__}: {exc}). Retrying in {delay}s."
+                )
+                await asyncio.sleep(delay)
+
+        if me is None:
+            raise RuntimeError("Telegram getMe did not return bot information.")
+
         print(f"Telegram connected: @{me.username} (bot id: {me.id})")
         await bot.delete_webhook(drop_pending_updates=False)
 
@@ -307,6 +382,8 @@ async def main() -> None:
         print("Bot polling started. Press Ctrl+C to stop.")
         await dp.start_polling(
             bot,
+            polling_timeout=15,
+            backoff_config=POLLING_BACKOFF,
             allowed_updates=dp.resolve_used_update_types(),
         )
 
