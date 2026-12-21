@@ -1,0 +1,5 @@
+.venv/
+.env
+__pycache__/
+generated/
+reference_receipt.png
