@@ -294,8 +294,8 @@ def generate_order_image(
         else:
             add(stripped, regular)
 
-    qr_and_footer_space = 100
-    content_height = 30 + sum(row[4] for row in rows) + qr_and_footer_space
+    # Includes the top label, bottom disclaimer, and page margins.
+    content_height = 180 + sum(row[4] for row in rows)
     desired_height = int(PAPER_WIDTH * reference_aspect_ratio(reference_image_path))
     page_height = max(content_height, desired_height)
     blank_count = sum(1 for row in rows if not row[0])
