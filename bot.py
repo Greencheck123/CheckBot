@@ -87,7 +87,7 @@ def validate_order_number(raw: str) -> str | None:
     value = raw.strip()
     if not value or len(value) > 40:
         return None
-    if not re.fullmatch(r"[\\wА-Яа-яЁё№/#.-]+", value, flags=re.UNICODE):
+    if not re.fullmatch(r"[\wА-Яа-яЁё№/#.-]+", value, flags=re.UNICODE):
         return None
     return value
 
@@ -207,7 +207,7 @@ async def main() -> None:
             order_number = data["order_number"]
 
             safe_order = re.sub(
-                r"[^\\w.-]",
+                r"[^\w.-]",
                 "_",
                 order_number,
                 flags=re.UNICODE,
