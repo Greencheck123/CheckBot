@@ -38,4 +38,4 @@ notepad .env
 - The bot sends a PNG
 - `/cancel` — cancel the current process
 
-The QR code contains only a JSON description of this demo mockup. It is not a fiscal QR code.
+Generated PNGs use a subdued gray “DEMO-MOCKUP” label. The QR code contains only a JSON description of the demo mockup; it is not a fiscal QR code or payment code.
