@@ -41,21 +41,16 @@ MUTED = (80, 80, 80)
 
 
 def get_mockup_label() -> str:
-    """Return a label that clearly identifies the image as a sample."""
-    label = str(getattr(cfg, "MOCKUP_LABEL", "")).strip()
-    normalized = label.upper().replace("Ё", "Е")
-    allowed_markers = (
-        "ДЕМО", "МАКЕТ", "ОБРАЗЕЦ", "УЧЕБН",
-        "НЕ ФИСКАЛЬН", "НЕ НАСТОЯЩ",
-    )
-    if not label or len(label) > 36 or not any(
-        marker in normalized for marker in allowed_markers
-    ):
+    """Add an untrusted custom phrase before the permanent sample marking."""
+    custom_text = str(getattr(cfg, "MOCKUP_LABEL_TEXT", "")).strip()
+    if len(custom_text) > 28 or "\\n" in custom_text or "\\r" in custom_text:
         raise ValueError(
-            "MOCKUP_LABEL must clearly say that this is a sample, "
-            "for example: УЧЕБНЫЙ ПРИМЕР or ОБРАЗЕЦ."
+            "MOCKUP_LABEL_TEXT must be a short single-line phrase "
+            "(up to 28 characters)."
         )
-    return label
+    if custom_text:
+        return f"{custom_text} — УЧЕБНЫЙ ПРИМЕР"
+    return "УЧЕБНЫЙ ПРИМЕР"
 
 
 def load_font(size: int, bold: bool = False) -> ImageFont.ImageFont:
