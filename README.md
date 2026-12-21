@@ -31,4 +31,4 @@ notepad .env
 - The bot sends a PNG
 - `/cancel` — cancel the current process
 
-No reference image is requested. The generated PNG is a standalone demo layout with neutral sample labels. It is not a fiscal receipt and does not prove payment or purchase. The QR code contains only demo metadata, not payment data.
+No reference image is requested or stored. The generated PNG is a standalone demo layout with a neutral gray label. It is not a fiscal receipt and does not prove payment or purchase. The QR code contains only demo metadata, not payment data.
