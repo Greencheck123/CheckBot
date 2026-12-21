@@ -43,7 +43,7 @@ MUTED = (80, 80, 80)
 def get_mockup_label() -> str:
     """Add an untrusted custom phrase before the permanent sample marking."""
     custom_text = str(getattr(cfg, "MOCKUP_LABEL_TEXT", "")).strip()
-    if len(custom_text) > 28 or "\\n" in custom_text or "\\r" in custom_text:
+    if len(custom_text) > 28 or "\n" in custom_text or "\r" in custom_text:
         raise ValueError(
             "MOCKUP_LABEL_TEXT must be a short single-line phrase "
             "(up to 28 characters)."
