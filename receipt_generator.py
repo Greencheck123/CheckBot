@@ -7,6 +7,8 @@ no-payment disclaimer remain mandatory. QR data is demo metadata only.
 from __future__ import annotations
 
 import json
+import runpy
+from types import SimpleNamespace
 from datetime import datetime
 from decimal import Decimal
 from pathlib import Path
@@ -14,7 +16,21 @@ from pathlib import Path
 import qrcode
 from PIL import Image, ImageDraw, ImageFont, ImageOps
 
-import mockup_config as cfg
+CONFIG_PATH = Path(__file__).with_name("mockup_config.py")
+
+
+def load_mockup_config() -> SimpleNamespace:
+    """Read the settings file fresh so edits apply to the next generated image."""
+    if not CONFIG_PATH.is_file():
+        raise FileNotFoundError(
+            f"Не найден файл настроек: {CONFIG_PATH}. "
+            "Положи mockup_config.py рядом с bot.py."
+        )
+    values = runpy.run_path(str(CONFIG_PATH))
+    return SimpleNamespace(**values)
+
+
+cfg = load_mockup_config()
 
 
 PAPER_WIDTH = 760
@@ -25,7 +41,7 @@ MUTED = (80, 80, 80)
 
 
 def get_mockup_label() -> str:
-    """Return the chosen label only when it clearly identifies an example."""
+    """Return a label that clearly identifies the image as a sample."""
     label = str(getattr(cfg, "MOCKUP_LABEL", "")).strip()
     normalized = label.upper().replace("Ё", "Е")
     allowed_markers = (
@@ -206,6 +222,9 @@ def generate_order_image(
     reference_image_path: str | Path | None = None,
 ) -> Path:
     """Build a standalone demonstration mockup using configurable display text."""
+    global cfg
+    cfg = load_mockup_config()
+
     output_path = Path(output_path)
     output_path.parent.mkdir(parents=True, exist_ok=True)
 
@@ -254,13 +273,13 @@ def generate_order_image(
     add(f"{cfg.ORDER_NUMBER_LABEL}: {order_number}")
     add(f"{cfg.DATE_LABEL}: {order_datetime.strftime('%d.%m.%Y')}")
     add(f"{cfg.TIME_LABEL}: {order_datetime.strftime('%H:%M')}")
-    add(f"ТИП: {get_mockup_label()}")
+    add(f"{cfg.TYPE_LABEL}: {get_mockup_label()}")
     separator()
 
     add(cfg.ITEM_TITLE, bold)
     add(cfg.ITEM_DESCRIPTION)
     add(
-        f"{cfg.QUANTITY_LABEL}: 1 шт.                 {format_money(amount)}"
+        f"{cfg.QUANTITY_LABEL}: {cfg.QUANTITY_VALUE}                 {format_money(amount)}"
     )
     for extra_line in cfg.EXTRA_LINES:
         add(extra_line)
@@ -272,9 +291,9 @@ def generate_order_image(
     separator()
 
     add(cfg.OPERATION_TITLE, bold)
-    add("Способ оплаты: не применяется")
-    add(f"Статус: {get_mockup_label().lower()}")
-    add("Банковские и фискальные реквизиты отсутствуют")
+    add(cfg.OPERATION_LINE_1)
+    add(cfg.OPERATION_LINE_2)
+    add(cfg.OPERATION_LINE_3)
     separator()
 
     add(cfg.ORDER_IMAGE_TITLE, bold, "center")
