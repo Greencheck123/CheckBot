@@ -1,38 +1,19 @@
-"""Create a clearly labeled, thermal-printer-style demonstration order slip.
+"""Render an original, clearly marked demonstration order summary as PNG.
 
-This is an original mockup, not a fiscal receipt or proof of payment.
-The label wording is configurable, while the visible sample marking and
-no-payment disclaimer remain mandatory. QR data is demo metadata only.
+The image is not a fiscal receipt and is not proof of payment or purchase.
 """
 from __future__ import annotations
 
-import json
 import runpy
-from types import SimpleNamespace
-from datetime import datetime
-from decimal import Decimal
+from decimal import Decimal, InvalidOperation
 from pathlib import Path
+from types import SimpleNamespace
 from urllib.parse import urlsplit
 
 import qrcode
-from PIL import Image, ImageDraw, ImageFont, ImageOps
+from PIL import Image, ImageDraw, ImageFont
 
 CONFIG_PATH = Path(__file__).with_name("mockup_config.py")
-
-
-def load_mockup_config() -> SimpleNamespace:
-    """Read the settings file fresh so edits apply to the next generated image."""
-    if not CONFIG_PATH.is_file():
-        raise FileNotFoundError(
-            f"Не найден файл настроек: {CONFIG_PATH}. "
-            "Положи mockup_config.py рядом с bot.py."
-        )
-    values = runpy.run_path(str(CONFIG_PATH))
-    return SimpleNamespace(**values)
-
-
-cfg = load_mockup_config()
-
 
 PAPER_WIDTH = 760
 MARGIN = 42
@@ -41,81 +22,53 @@ INK = (18, 18, 18)
 MUTED = (80, 80, 80)
 
 
+def load_mockup_config() -> SimpleNamespace:
+    """Load editable settings fresh for every generated image."""
+    if not CONFIG_PATH.is_file():
+        raise FileNotFoundError(f"Не найден файл настроек: {CONFIG_PATH}")
+    return SimpleNamespace(**runpy.run_path(str(CONFIG_PATH)))
+
+
+cfg = load_mockup_config()
+
+
 def get_mockup_label() -> str:
-    """Add an untrusted custom phrase before the permanent sample marking."""
+    """Return a mandatory sample label, optionally preceded by a short phrase."""
     custom_text = str(getattr(cfg, "MOCKUP_LABEL_TEXT", "")).strip()
     if len(custom_text) > 28 or "\n" in custom_text or "\r" in custom_text:
-        raise ValueError(
-            "MOCKUP_LABEL_TEXT must be a short single-line phrase "
-            "(up to 28 characters)."
-        )
-    if custom_text:
-        return f"{custom_text} — УЧЕБНЫЙ ПРИМЕР"
-    return "УЧЕБНЫЙ ПРИМЕР"
+        raise ValueError("MOCKUP_LABEL_TEXT: максимум 28 символов в одной строке.")
+    return f"{custom_text} — УЧЕБНЫЙ ПРИМЕР" if custom_text else "УЧЕБНЫЙ ПРИМЕР"
 
 
 def load_font(size: int, bold: bool = False) -> ImageFont.ImageFont:
-    """Load a Cyrillic-capable mono font on Windows or Linux."""
-    if bold:
-        candidates = [
-            "C:/Windows/Fonts/consolab.ttf",
-            "C:/Windows/Fonts/courbd.ttf",
-            "C:/Windows/Fonts/arialbd.ttf",
+    """Load a Cyrillic-capable font on Windows or Linux."""
+    names = (
+        ["consolab.ttf", "courbd.ttf", "arialbd.ttf"]
+        if bold else ["consola.ttf", "cour.ttf", "arial.ttf"]
+    )
+    candidates = [f"C:/Windows/Fonts/{name}" for name in names]
+    candidates += (
+        [
             "/usr/share/fonts/truetype/dejavu/DejaVuSansMono-Bold.ttf",
             "/usr/share/fonts/truetype/liberation2/LiberationMono-Bold.ttf",
-        ]
-    else:
-        candidates = [
-            "C:/Windows/Fonts/consola.ttf",
-            "C:/Windows/Fonts/cour.ttf",
-            "C:/Windows/Fonts/arial.ttf",
+        ] if bold else [
             "/usr/share/fonts/truetype/dejavu/DejaVuSansMono.ttf",
             "/usr/share/fonts/truetype/liberation2/LiberationMono-Regular.ttf",
         ]
-    for font_path in candidates:
+    )
+    for candidate in candidates:
         try:
-            return ImageFont.truetype(font_path, size=size)
+            return ImageFont.truetype(candidate, size=size)
         except OSError:
             continue
     return ImageFont.load_default()
-
-
-def reference_aspect_ratio(reference_image_path: str | Path | None) -> float:
-    """Read geometry only; never use reference pixels in the final image."""
-    fallback_ratio = 2.45
-    if not reference_image_path:
-        return fallback_ratio
-    try:
-        with Image.open(reference_image_path) as source:
-            image = ImageOps.exif_transpose(source).convert("RGB")
-            image.thumbnail((600, 900))
-            width, height = image.size
-            if width < 2 or height < 2:
-                return fallback_ratio
-            gray = ImageOps.grayscale(image)
-            mask = gray.point(lambda px: 255 if px >= 210 else 0)
-            bounds = mask.getbbox()
-            if bounds:
-                left, top, right, bottom = bounds
-                box_w = max(1, right - left)
-                box_h = max(1, bottom - top)
-                ratio = box_h / box_w
-                if 1.25 <= ratio <= 5.0:
-                    return max(1.7, min(3.8, ratio))
-            return max(1.7, min(3.8, height / width))
-    except (OSError, ValueError):
-        return fallback_ratio
 
 
 def format_money(amount: Decimal) -> str:
     return f"{amount:,.2f}".replace(",", " ").replace(".", ",") + " ₽"
 
 
-def text_width(
-    draw: ImageDraw.ImageDraw,
-    text: str,
-    font: ImageFont.ImageFont,
-) -> int:
+def text_width(draw: ImageDraw.ImageDraw, text: str, font: ImageFont.ImageFont) -> int:
     box = draw.textbbox((0, 0), text, font=font)
     return box[2] - box[0]
 
@@ -126,11 +79,11 @@ def wrap_text(
     font: ImageFont.ImageFont,
     max_width: int,
 ) -> list[str]:
-    """Wrap text, including long words, to fit the image width."""
+    """Wrap words and long strings to the printable width."""
     words = str(text).split()
     if not words:
         return [""]
-    lines: list[str] = []
+    output: list[str] = []
     current = ""
     for word in words:
         candidate = word if not current else f"{current} {word}"
@@ -138,7 +91,7 @@ def wrap_text(
             current = candidate
             continue
         if current:
-            lines.append(current)
+            output.append(current)
             current = ""
         if text_width(draw, word, font) <= max_width:
             current = word
@@ -147,18 +100,18 @@ def wrap_text(
         for char in word:
             trial = chunk + char
             if chunk and text_width(draw, trial, font) > max_width:
-                lines.append(chunk)
+                output.append(chunk)
                 chunk = char
             else:
                 chunk = trial
         current = chunk
     if current:
-        lines.append(current)
-    return lines
+        output.append(current)
+    return output
 
 
 def make_demo_link_qr(url: str) -> Image.Image:
-    """Create a QR code pointing to an informational HTTPS page."""
+    """Create an optional QR code for an informational HTTPS page only."""
     value = str(url).strip()
     if len(value) > 2048:
         raise ValueError("QR_URL слишком длинная (максимум 2048 символов).")
@@ -172,8 +125,7 @@ def make_demo_link_qr(url: str) -> Image.Image:
         or parts.username
         or parts.password
     ):
-        raise ValueError("QR_URL должна быть корректной HTTPS-ссылкой на страницу компании.")
-
+        raise ValueError("QR_URL должна быть HTTPS-ссылкой на информационную страницу.")
     qr = qrcode.QRCode(
         version=None,
         error_correction=qrcode.constants.ERROR_CORRECT_M,
@@ -183,127 +135,169 @@ def make_demo_link_qr(url: str) -> Image.Image:
     qr.add_data(value)
     qr.make(fit=True)
     result = qr.make_image(fill_color="black", back_color="white").convert("RGB")
-    result.thumbnail((190, 190))
+    result.thumbnail((170, 170))
     return result
+
+
+def _quantity_number(value: str) -> Decimal:
+    """Read the leading quantity number, defaulting to one."""
+    token = str(value).strip().split()[0].replace(",", ".") if str(value).strip() else "1"
+    try:
+        number = Decimal(token)
+        return number if number.is_finite() and number > 0 else Decimal("1")
+    except (InvalidOperation, ValueError):
+        return Decimal("1")
 
 
 def generate_order_image(
     amount: Decimal,
     order_number: str,
-    order_datetime: datetime,
+    order_datetime,
     output_path: str | Path,
     reference_image_path: str | Path | None = None,
 ) -> Path:
-    """Build a standalone demonstration mockup using configurable display text."""
+    """Build a tall thermal-paper-style PNG with conspicuous sample markings."""
     global cfg
     cfg = load_mockup_config()
 
+    amount = Decimal(amount).quantize(Decimal("0.01"))
     output_path = Path(output_path)
     output_path.parent.mkdir(parents=True, exist_ok=True)
 
-    regular = load_font(20)
-    small = load_font(17)
-    bold = load_font(25, bold=True)
-    total_font = load_font(54, bold=True)
-    order_font = load_font(76, bold=True)
-    warning_font = load_font(22, bold=True)
+    regular = load_font(19)
+    small = load_font(16)
+    bold = load_font(23, bold=True)
+    total_font = load_font(48, bold=True)
+    warning_font = load_font(23, bold=True)
 
     scratch = Image.new("RGB", (PAPER_WIDTH, 100), PAPER)
     measure = ImageDraw.Draw(scratch)
-    content_width = PAPER_WIDTH - 2 * MARGIN
-    rows: list[
-        tuple[str, ImageFont.ImageFont, str, tuple[int, int, int], int]
-    ] = []
+    max_width = PAPER_WIDTH - 2 * MARGIN
+    rows: list[tuple[str, ImageFont.ImageFont, str, tuple[int, int, int], int]] = []
 
     def add(
-        text: str,
+        value: str,
         font: ImageFont.ImageFont = regular,
         align: str = "left",
         color: tuple[int, int, int] = INK,
         gap: int = 0,
     ) -> None:
-        for line in wrap_text(measure, text, font, content_width):
+        for line in wrap_text(measure, str(value), font, max_width):
             bbox = measure.textbbox((0, 0), "Аg", font=font)
-            line_height = max(27, bbox[3] - bbox[1] + 8) + gap
-            rows.append((line, font, align, color, line_height))
+            height = max(26, bbox[3] - bbox[1] + 8) + gap
+            rows.append((line, font, align, color, height))
 
-    def blank(height: int = 8) -> None:
+    def pair(label: str, value: str) -> None:
+        """Draw a labelled value on one line, wrapping safely if necessary."""
+        add(f"{label}: {value}", regular)
+
+    def blank(height: int = 7) -> None:
         rows.append(("", small, "left", MUTED, height))
 
     def separator() -> None:
-        blank(5)
-        add("-" * 47, small, "center", MUTED)
-        blank(5)
+        blank(3)
+        add("—" * 43, small, "center", MUTED)
+        blank(3)
 
-    # These user-editable fields are loaded from mockup_config.py.
-    add(cfg.PROJECT_TITLE, bold, "center")
-    add(cfg.PROJECT_SUBTITLE, small, "center")
-    add(cfg.CONTACT_LINE, small, "center")
-    add(f"{get_mockup_label()} • НЕ ФИСКАЛЬНЫЙ ДОКУМЕНТ", small, "center", MUTED, 3)
+    label = get_mockup_label()
+
+    # Mandatory visual warning at the very top.
+    add(label, warning_font, "center", INK, 2)
+    add("НЕ ФИСКАЛЬНЫЙ ДОКУМЕНТ • НЕ ПОДТВЕРЖДАЕТ ОПЛАТУ", small, "center", MUTED)
     separator()
 
-    add(cfg.DOCUMENT_TITLE, bold)
-    add(f"{cfg.ORDER_NUMBER_LABEL}: {order_number}")
-    add(f"{cfg.DATE_LABEL}: {order_datetime.strftime('%d.%m.%Y')}")
-    add(f"{cfg.TIME_LABEL}: {order_datetime.strftime('%H:%M')}")
-    add(f"{cfg.TYPE_LABEL}: {get_mockup_label()}")
+    # Seller / project information.
+    add(str(getattr(cfg, "PROJECT_TITLE", "ДЕМО-СЕРВИС ЗАКАЗОВ")), bold, "center")
+    add(str(getattr(cfg, "PROJECT_SUBTITLE", "Учебный пример оформления заказа")), small, "center")
+    pair("Контакт", str(getattr(cfg, "CONTACT_LINE", "demo@example.invalid")))
+    address = str(getattr(cfg, "STORE_ADDRESS", "Адрес не указан — учебный пример")).strip()
+    if address:
+        add(address, small, "center", MUTED)
     separator()
 
-    add(cfg.ITEM_TITLE, bold)
-    add(cfg.ITEM_DESCRIPTION)
-    add(
-        f"{cfg.QUANTITY_LABEL}: {cfg.QUANTITY_VALUE}                 {format_money(amount)}"
+    # Order details.
+    add(str(getattr(cfg, "DOCUMENT_TITLE", "СВОДКА ЗАКАЗА")), bold, "center")
+    pair(str(getattr(cfg, "ORDER_NUMBER_LABEL", "Номер заказа")), order_number)
+    pair(str(getattr(cfg, "DATE_LABEL", "Дата")), order_datetime.strftime("%d.%m.%Y"))
+    pair(str(getattr(cfg, "TIME_LABEL", "Время")), order_datetime.strftime("%H:%M"))
+    pair(str(getattr(cfg, "TYPE_LABEL", "Тип заказа")), str(getattr(cfg, "TYPE_VALUE", "Учебный пример")))
+    separator()
+
+    # Item details and arithmetic.
+    add("ПОЗИЦИИ ЗАКАЗА", bold)
+    item_title = str(getattr(cfg, "ITEM_TITLE", "Демонстрационная позиция"))
+    add(item_title, bold)
+    item_description = str(getattr(cfg, "ITEM_DESCRIPTION", "Пример описания товара или услуги"))
+    add(item_description, small)
+    quantity_text = str(getattr(cfg, "QUANTITY_VALUE", "1 шт."))
+    quantity = _quantity_number(quantity_text)
+    unit_price = (amount / quantity).quantize(Decimal("0.01"))
+    pair(str(getattr(cfg, "QUANTITY_LABEL", "Количество")), quantity_text)
+    pair(str(getattr(cfg, "UNIT_PRICE_LABEL", "Цена за единицу")), format_money(unit_price))
+    pair(str(getattr(cfg, "LINE_TOTAL_LABEL", "Стоимость позиции")), format_money(amount))
+    for extra_line in getattr(cfg, "EXTRA_LINES", []):
+        add(str(extra_line), small)
+    separator()
+
+    # Summary totals. These are sample calculations based on the entered amount.
+    add("РАСЧЁТ СУММЫ (УЧЕБНЫЙ)", bold)
+    pair(str(getattr(cfg, "SUBTOTAL_LABEL", "Промежуточный итог")), format_money(amount))
+    pair(
+        str(getattr(cfg, "DISCOUNT_LABEL", "Скидка (пример)")),
+        str(getattr(cfg, "DISCOUNT_VALUE", "0,00 ₽")),
     )
-    for extra_line in cfg.EXTRA_LINES:
-        add(extra_line)
+    add(str(getattr(cfg, "TOTAL_TITLE", "ИТОГО В МАКЕТЕ")), bold)
+    add(format_money(amount), total_font, "right", INK, 2)
+    add("Сумма приведена только для примера.", small, "right", MUTED)
     separator()
 
-    add(cfg.TOTAL_TITLE, bold)
-    add(format_money(amount), total_font, "right", INK, 4)
-    add("СУММА УКАЗАНА ТОЛЬКО ДЛЯ ПРИМЕРА — НЕ ПЛАТЁЖ")
+    # Fulfilment and customer information.
+    add(str(getattr(cfg, "ORDER_INFO_TITLE", "ДОПОЛНИТЕЛЬНЫЕ СВЕДЕНИЯ")), bold)
+    pair(
+        str(getattr(cfg, "FULFILLMENT_LABEL", "Способ получения")),
+        str(getattr(cfg, "FULFILLMENT_VALUE", "Не применяется")),
+    )
+    pair(
+        str(getattr(cfg, "CUSTOMER_LABEL", "Покупатель")),
+        str(getattr(cfg, "CUSTOMER_VALUE", "Не указан")),
+    )
+    pair(
+        str(getattr(cfg, "DELIVERY_LABEL", "Доставка")),
+        str(getattr(cfg, "DELIVERY_VALUE", "Не рассчитывается")),
+    )
     separator()
 
-    add(cfg.OPERATION_TITLE, bold)
-    add(cfg.OPERATION_LINE_1)
-    add(cfg.OPERATION_LINE_2)
-    add(cfg.OPERATION_LINE_3)
+    # Payment details are intentionally non-assertive.
+    add(str(getattr(cfg, "PAYMENT_TITLE", "ИНФОРМАЦИЯ ОБ ОПЛАТЕ")), bold)
+    pair(
+        str(getattr(cfg, "PAYMENT_METHOD_LABEL", "Способ оплаты")),
+        str(getattr(cfg, "PAYMENT_METHOD_VALUE", "Не применяется")),
+    )
+    pair(
+        str(getattr(cfg, "PAYMENT_STATUS_LABEL", "Статус оплаты")),
+        str(getattr(cfg, "PAYMENT_STATUS_VALUE", "Не проверяется ботом")),
+    )
+    add(str(getattr(cfg, "TAX_NOTE", "Налоговые сведения не рассчитываются")), small)
+    add("Фискальные реквизиты отсутствуют.", small, "left", MUTED)
     separator()
 
-    add(cfg.ORDER_IMAGE_TITLE, bold, "center")
-    add(order_number, order_font, "center", INK, 2)
-    add(cfg.ORDER_HINT, small, "center")
-    add("ДАННЫЕ ВЫМЫШЛЕНЫ / РЕКВИЗИТЫ НЕ УКАЗАНЫ", small, "center")
-    separator()
+    # Optional informational QR, never a payment or fiscal verification QR.
+    qr_url = str(getattr(cfg, "QR_URL", "")).strip()
+    qr_image = make_demo_link_qr(qr_url) if qr_url else None
+    if qr_image is not None:
+        add("QR-КОД: ИНФОРМАЦИОННАЯ СТРАНИЦА", small, "center", MUTED)
+        blank(5)
 
-    add("QR-КОД: ССЫЛКА НА ИНФОРМАЦИОННУЮ СТРАНИЦУ", small, "center", MUTED)
-    qr_image = make_demo_link_qr(str(getattr(cfg, "QR_URL", "https://example.com")))
+    add("УЧЕБНЫЕ ДАННЫЕ • НЕ ДЛЯ ПОДТВЕРЖДЕНИЯ ПОКУПКИ", bold, "center")
+    add("Не является кассовым чеком или подтверждением платежа.", small, "center", MUTED, 5)
 
-    content_height = 30 + sum(row[4] for row in rows) + 24 + qr_image.height + 115
-    desired_height = int(PAPER_WIDTH * reference_aspect_ratio(reference_image_path))
-    page_height = max(content_height, desired_height)
-    blank_count = sum(1 for row in rows if not row[0])
-    extra = max(0, page_height - content_height)
-    per_blank, remainder = divmod(extra, max(1, blank_count))
-
-    canvas = Image.new("RGB", (PAPER_WIDTH, page_height), PAPER)
+    content_height = 30 + sum(row[4] for row in rows) + (qr_image.height + 16 if qr_image else 0) + 35
+    canvas = Image.new("RGB", (PAPER_WIDTH, content_height), PAPER)
     draw = ImageDraw.Draw(canvas)
-    y = 22
+    y = 18
 
-    # Permanent top label. It cannot be disabled in mockup_config.py.
-    banner = get_mockup_label()
-    bw = text_width(draw, banner, warning_font)
-    bh = 43
-    bx0 = (PAPER_WIDTH - min(PAPER_WIDTH - 2 * MARGIN, bw + 26)) // 2
-    bx1 = PAPER_WIDTH - bx0
-    draw.rectangle((bx0, y, bx1, y + bh), outline=MUTED, width=2)
-    draw.text(
-        ((PAPER_WIDTH - bw) // 2, y + 6),
-        banner,
-        font=warning_font,
-        fill=MUTED,
-    )
-    y += bh + 15
-
+    # Add a thin frame around the page and a strong top sample marking.
+    draw.rectangle((12, 12, PAPER_WIDTH - 13, canvas.height - 13), outline=(185, 185, 185), width=2)
     for text, font, align, color, row_height in rows:
         if text:
             width = text_width(draw, text, font)
@@ -314,38 +308,12 @@ def generate_order_image(
             else:
                 x = MARGIN
             draw.text((x, y), text, font=font, fill=color)
-            y += row_height
-        else:
-            y += row_height + per_blank
-            if remainder:
-                y += 1
-                remainder -= 1
+        y += row_height
 
-    y += 12
-    qr_x = (PAPER_WIDTH - qr_image.width) // 2
-    canvas.paste(qr_image, (qr_x, y))
-    y += qr_image.height + 13
-
-    footer = "НЕ ПОДТВЕРЖДАЕТ ОПЛАТУ ИЛИ ПОКУПКУ"
-    footer_font = load_font(18, bold=True)
-    fw = text_width(draw, footer, footer_font)
-    draw.text(((PAPER_WIDTH - fw) // 2, y), footer, font=footer_font, fill=MUTED)
-    y += 31
-
-    second_footer = f"{get_mockup_label()} • НЕ ФИСКАЛЬНЫЙ ДОКУМЕНТ"
-    sfw = text_width(draw, second_footer, small)
-    draw.text(
-        ((PAPER_WIDTH - sfw) // 2, y),
-        second_footer,
-        font=small,
-        fill=MUTED,
-    )
-    y += 30
-
-    if y + 18 > canvas.height:
-        extended = Image.new("RGB", (PAPER_WIDTH, y + 18), PAPER)
-        extended.paste(canvas, (0, 0))
-        canvas = extended
+    if qr_image is not None:
+        y += 6
+        canvas.paste(qr_image, ((PAPER_WIDTH - qr_image.width) // 2, y))
+        y += qr_image.height
 
     canvas.save(output_path, format="PNG", optimize=True, dpi=(203, 203))
     return output_path
