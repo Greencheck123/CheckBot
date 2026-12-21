@@ -1,37 +1,18 @@
-"""Create a clearly labeled, thermal-printer-style demonstration order slip.
-
-This is an original mockup, not a fiscal receipt or proof of payment.
-The label wording is configurable, while the visible sample marking and
-no-payment disclaimer remain mandatory. QR data is demo metadata only.
-"""
+"""Render an original, clearly marked demonstration order mockup."""
 from __future__ import annotations
 
-import json
+import re
 import runpy
-from types import SimpleNamespace
 from datetime import datetime
 from decimal import Decimal
 from pathlib import Path
+from types import SimpleNamespace
 
-import qrcode
 from PIL import Image, ImageDraw, ImageFont, ImageOps
 
+
 CONFIG_PATH = Path(__file__).with_name("mockup_config.py")
-
-
-def load_mockup_config() -> SimpleNamespace:
-    """Read the settings file fresh so edits apply to the next generated image."""
-    if not CONFIG_PATH.is_file():
-        raise FileNotFoundError(
-            f"Не найден файл настроек: {CONFIG_PATH}. "
-            "Положи mockup_config.py рядом с bot.py."
-        )
-    values = runpy.run_path(str(CONFIG_PATH))
-    return SimpleNamespace(**values)
-
-
-cfg = load_mockup_config()
-
+TEMPLATE_PATH = Path(__file__).with_name("mockup_template.txt")
 
 PAPER_WIDTH = 760
 MARGIN = 42
@@ -40,17 +21,22 @@ INK = (18, 18, 18)
 MUTED = (80, 80, 80)
 
 
+def load_mockup_config() -> SimpleNamespace:
+    """Load current marking settings."""
+    if not CONFIG_PATH.is_file():
+        raise FileNotFoundError(f"Не найден файл настроек: {CONFIG_PATH}")
+    return SimpleNamespace(**runpy.run_path(str(CONFIG_PATH)))
+
+
+cfg = load_mockup_config()
+
+
 def get_mockup_label() -> str:
-    """Add an untrusted custom phrase before the permanent sample marking."""
+    """Return user wording followed by a permanent sample indication."""
     custom_text = str(getattr(cfg, "MOCKUP_LABEL_TEXT", "")).strip()
     if len(custom_text) > 28 or "\n" in custom_text or "\r" in custom_text:
-        raise ValueError(
-            "MOCKUP_LABEL_TEXT must be a short single-line phrase "
-            "(up to 28 characters)."
-        )
-    if custom_text:
-        return f"{custom_text} — УЧЕБНЫЙ ПРИМЕР"
-    return "УЧЕБНЫЙ ПРИМЕР"
+        raise ValueError("MOCKUP_LABEL_TEXT: максимум 28 символов в одну строку.")
+    return f"{custom_text} — УЧЕБНЫЙ ПРИМЕР" if custom_text else "УЧЕБНЫЙ ПРИМЕР"
 
 
 def load_font(size: int, bold: bool = False) -> ImageFont.ImageFont:
@@ -156,40 +142,72 @@ def wrap_text(
     return lines
 
 
-def make_demo_qr(
-    order_number: str,
+def load_and_fill_template(
     amount: Decimal,
+    order_number: str,
     order_datetime: datetime,
-) -> Image.Image:
-    """Create a QR that contains demo metadata only; it is not a payment QR."""
-    payload = {
-        "kind": "DEMO_ORDER_MOCKUP",
-        "not_original": True,
-        "not_payment": True,
-        "order_number": order_number,
-        "amount": str(amount),
-        "currency": "RUB",
-        "datetime": order_datetime.isoformat(timespec="minutes"),
-    }
-    qr = qrcode.QRCode(
-        version=None,
-        error_correction=qrcode.constants.ERROR_CORRECT_M,
-        box_size=5,
-        border=2,
+) -> list[str]:
+    """Load the user template and replace only the supported dynamic fields."""
+    if not TEMPLATE_PATH.is_file():
+        raise FileNotFoundError(
+            f"Не найден {TEMPLATE_PATH.name}. Положи его рядом с bot.py."
+        )
+
+    template = TEMPLATE_PATH.read_text(encoding="utf-8-sig")
+    if not template.strip():
+        raise ValueError("Файл mockup_template.txt пустой.")
+    if len(template) > 12000:
+        raise ValueError("Шаблон слишком большой: максимум 12000 символов.")
+
+    # Keep the custom layout suitable for an illustrative sample, not a payment
+    # confirmation or a replica of a real fiscal receipt.
+    forbidden = re.compile(
+        r"кассов(?:ый|ого)\s+чек|фискальн\w*|оплачено|"
+        r"оплата\s+(?:получена|подтверждена|прошла)|"
+        r"плат[её]ж\s+подтвержд[её]н|успешн\w*\s+оплат|"
+        r"\bИНН\b|\bКПП\b|РН\s*ККТ|\bФН\b|\bФД\b|\bФП\b",
+        flags=re.IGNORECASE,
     )
-    qr.add_data(json.dumps(payload, ensure_ascii=False, separators=(",", ":")))
-    qr.make(fit=True)
-    result = qr.make_image(fill_color="black", back_color="white").convert("RGB")
-    result.thumbnail((190, 190))
-    return result
+    if forbidden.search(template):
+        raise ValueError(
+            "Шаблон содержит фразы или реквизиты, которые могут выдать "
+            "макет за настоящий платёжный/фискальный документ. "
+            "Используй текст учебного заказа."
+        )
+
+    values = {
+        "number": order_number,
+        "order_number": order_number,
+        "date": order_datetime.strftime("%d.%m.%Y"),
+        "time": order_datetime.strftime("%H:%M"),
+        "datetime": order_datetime.strftime("%d.%m.%Y %H:%M"),
+        "amount": format_money(amount),
+    }
+
+    placeholders = re.findall(r"\{([^{}]+)\}", template)
+    unknown = sorted(set(placeholders) - set(values))
+    if unknown:
+        raise ValueError(
+            "Неизвестный плейсхолдер: "
+            + ", ".join("{" + item + "}" for item in unknown)
+            + ". Доступны: {number}, {date}, {time}, {datetime}, {amount}."
+        )
+
+    try:
+        rendered = template.format_map(values)
+    except (KeyError, ValueError) as exc:
+        raise ValueError(f"Ошибка шаблона: {exc}") from exc
+
+    if "{" in rendered or "}" in rendered:
+        raise ValueError("В шаблоне остались незакрытые фигурные скобки.")
+    return rendered.splitlines()
 
 
-def add_demo_watermark(image: Image.Image) -> Image.Image:
-    """Add the permanent, subdued gray demo watermark."""
+def add_demo_watermark(image: Image.Image, phrase: str) -> Image.Image:
+    """Add permanent gray sample markings to the generated page."""
     base = image.convert("RGBA")
     width, height = base.size
     overlay = Image.new("RGBA", base.size, (255, 255, 255, 0))
-    phrase = get_mockup_label()
     font = load_font(28, bold=True)
     measure = ImageDraw.Draw(Image.new("RGBA", (10, 10)))
     box = measure.textbbox((0, 0), phrase, font=font)
@@ -200,7 +218,7 @@ def add_demo_watermark(image: Image.Image) -> Image.Image:
         (18, 7),
         phrase,
         font=font,
-        fill=(95, 95, 95, 24),
+        fill=(95, 95, 95, 34),
     )
     tile = tile.rotate(25, expand=True, resample=Image.Resampling.BICUBIC)
     for y in range(160, height, 520):
@@ -216,19 +234,19 @@ def generate_order_image(
     output_path: str | Path,
     reference_image_path: str | Path | None = None,
 ) -> Path:
-    """Build a standalone demonstration mockup using configurable display text."""
+    """Render the custom text template with order data in a marked sample."""
     global cfg
     cfg = load_mockup_config()
+    label = get_mockup_label()
+    template_lines = load_and_fill_template(amount, order_number, order_datetime)
 
     output_path = Path(output_path)
     output_path.parent.mkdir(parents=True, exist_ok=True)
 
-    regular = load_font(20)
+    regular = load_font(19)
     small = load_font(17)
-    bold = load_font(25, bold=True)
-    total_font = load_font(54, bold=True)
-    order_font = load_font(76, bold=True)
-    warning_font = load_font(22, bold=True)
+    bold = load_font(24, bold=True)
+    warning_font = load_font(21, bold=True)
 
     scratch = Image.new("RGB", (PAPER_WIDTH, 100), PAPER)
     measure = ImageDraw.Draw(scratch)
@@ -249,58 +267,35 @@ def generate_order_image(
             line_height = max(27, bbox[3] - bbox[1] + 8) + gap
             rows.append((line, font, align, color, line_height))
 
-    def blank(height: int = 8) -> None:
+    def blank(height: int = 10) -> None:
         rows.append(("", small, "left", MUTED, height))
 
-    def separator() -> None:
-        blank(5)
-        add("-" * 47, small, "center", MUTED)
-        blank(5)
+    first_text_line = True
+    for template_line in template_lines:
+        stripped = template_line.strip()
+        if not stripped:
+            blank(12)
+            continue
+        if stripped == "---":
+            add("-" * 44, small, "center", MUTED)
+            blank(5)
+            continue
+        if stripped.startswith("# "):
+            add(stripped[2:], bold, "left", INK, 2)
+            first_text_line = False
+            continue
+        if stripped.startswith("> "):
+            add(stripped[2:], small, "center", MUTED)
+            first_text_line = False
+            continue
+        if first_text_line:
+            add(stripped, bold, "center", INK, 2)
+            first_text_line = False
+        else:
+            add(stripped, regular)
 
-    # These user-editable fields are loaded from mockup_config.py.
-    add(cfg.PROJECT_TITLE, bold, "center")
-    add(cfg.PROJECT_SUBTITLE, small, "center")
-    add(cfg.CONTACT_LINE, small, "center")
-    add(f"{get_mockup_label()} • НЕ ФИСКАЛЬНЫЙ ДОКУМЕНТ", small, "center", MUTED, 3)
-    separator()
-
-    add(cfg.DOCUMENT_TITLE, bold)
-    add(f"{cfg.ORDER_NUMBER_LABEL}: {order_number}")
-    add(f"{cfg.DATE_LABEL}: {order_datetime.strftime('%d.%m.%Y')}")
-    add(f"{cfg.TIME_LABEL}: {order_datetime.strftime('%H:%M')}")
-    add(f"{cfg.TYPE_LABEL}: {get_mockup_label()}")
-    separator()
-
-    add(cfg.ITEM_TITLE, bold)
-    add(cfg.ITEM_DESCRIPTION)
-    add(
-        f"{cfg.QUANTITY_LABEL}: {cfg.QUANTITY_VALUE}                 {format_money(amount)}"
-    )
-    for extra_line in cfg.EXTRA_LINES:
-        add(extra_line)
-    separator()
-
-    add(cfg.TOTAL_TITLE, bold)
-    add(format_money(amount), total_font, "right", INK, 4)
-    add("СУММА УКАЗАНА ТОЛЬКО ДЛЯ ПРИМЕРА — НЕ ПЛАТЁЖ")
-    separator()
-
-    add(cfg.OPERATION_TITLE, bold)
-    add(cfg.OPERATION_LINE_1)
-    add(cfg.OPERATION_LINE_2)
-    add(cfg.OPERATION_LINE_3)
-    separator()
-
-    add(cfg.ORDER_IMAGE_TITLE, bold, "center")
-    add(order_number, order_font, "center", INK, 2)
-    add(cfg.ORDER_HINT, small, "center")
-    add("ДАННЫЕ ВЫМЫШЛЕНЫ / РЕКВИЗИТЫ НЕ УКАЗАНЫ", small, "center")
-    separator()
-
-    add("QR-КОД СОДЕРЖИТ ТОЛЬКО ДЕМО-ДАННЫЕ", small, "center", MUTED)
-    qr_image = make_demo_qr(order_number, amount, order_datetime)
-
-    content_height = 30 + sum(row[4] for row in rows) + 24 + qr_image.height + 115
+    qr_and_footer_space = 100
+    content_height = 30 + sum(row[4] for row in rows) + qr_and_footer_space
     desired_height = int(PAPER_WIDTH * reference_aspect_ratio(reference_image_path))
     page_height = max(content_height, desired_height)
     blank_count = sum(1 for row in rows if not row[0])
@@ -311,16 +306,15 @@ def generate_order_image(
     draw = ImageDraw.Draw(canvas)
     y = 22
 
-    # Permanent top label. It cannot be disabled in mockup_config.py.
-    banner = get_mockup_label()
-    bw = text_width(draw, banner, warning_font)
+    # Permanent top label; it is deliberately not part of the editable text file.
+    bw = text_width(draw, label, warning_font)
     bh = 43
     bx0 = (PAPER_WIDTH - min(PAPER_WIDTH - 2 * MARGIN, bw + 26)) // 2
     bx1 = PAPER_WIDTH - bx0
     draw.rectangle((bx0, y, bx1, y + bh), outline=MUTED, width=2)
     draw.text(
         ((PAPER_WIDTH - bw) // 2, y + 6),
-        banner,
+        label,
         font=warning_font,
         fill=MUTED,
     )
@@ -343,18 +337,14 @@ def generate_order_image(
                 y += 1
                 remainder -= 1
 
-    y += 12
-    qr_x = (PAPER_WIDTH - qr_image.width) // 2
-    canvas.paste(qr_image, (qr_x, y))
-    y += qr_image.height + 13
-
+    y += 10
     footer = "НЕ ПОДТВЕРЖДАЕТ ОПЛАТУ ИЛИ ПОКУПКУ"
     footer_font = load_font(18, bold=True)
     fw = text_width(draw, footer, footer_font)
     draw.text(((PAPER_WIDTH - fw) // 2, y), footer, font=footer_font, fill=MUTED)
     y += 31
 
-    second_footer = f"{get_mockup_label()} • НЕ ФИСКАЛЬНЫЙ ДОКУМЕНТ"
+    second_footer = f"{label} • НЕ ФИСКАЛЬНЫЙ ДОКУМЕНТ"
     sfw = text_width(draw, second_footer, small)
     draw.text(
         ((PAPER_WIDTH - sfw) // 2, y),
@@ -369,6 +359,6 @@ def generate_order_image(
         extended.paste(canvas, (0, 0))
         canvas = extended
 
-    canvas = add_demo_watermark(canvas)
+    canvas = add_demo_watermark(canvas, label)
     canvas.save(output_path, format="PNG", optimize=True, dpi=(203, 203))
     return output_path
