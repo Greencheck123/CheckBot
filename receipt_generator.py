@@ -1,9 +1,8 @@
-"""Create a thermal-printer-style demonstration order slip.
+"""Create a clearly labeled, thermal-printer-style demonstration order slip.
 
-The uploaded reference image is inspected only for page proportions. Its text,
-brand, logos, fiscal/tax/banking identifiers and QR code are not copied,
-removed, or replaced. Generated files use a subdued gray demo label and clearly
-state that they are not fiscal receipts or proof of payment.
+This is an original mockup, not a fiscal receipt or proof of payment.
+The permanent demo label, watermark, disclaimer, and demo-only QR data
+are generated here and are not user-configurable.
 """
 from __future__ import annotations
 
@@ -11,17 +10,18 @@ import json
 from datetime import datetime
 from decimal import Decimal
 from pathlib import Path
-from typing import Iterable
 
 import qrcode
 from PIL import Image, ImageDraw, ImageFont, ImageOps
+
+import mockup_config as cfg
+
 
 PAPER_WIDTH = 760
 MARGIN = 42
 PAPER = (255, 255, 255)
 INK = (18, 18, 18)
 MUTED = (80, 80, 80)
-WARNING = (92, 92, 92)
 
 
 def load_font(size: int, bold: bool = False) -> ImageFont.ImageFont:
@@ -51,7 +51,7 @@ def load_font(size: int, bold: bool = False) -> ImageFont.ImageFont:
 
 
 def reference_aspect_ratio(reference_image_path: str | Path | None) -> float:
-    """Read geometry only; never use the reference pixels in the final image."""
+    """Read geometry only; never use reference pixels in the final image."""
     fallback_ratio = 2.45
     if not reference_image_path:
         return fallback_ratio
@@ -63,7 +63,6 @@ def reference_aspect_ratio(reference_image_path: str | Path | None) -> float:
             if width < 2 or height < 2:
                 return fallback_ratio
             gray = ImageOps.grayscale(image)
-            # Estimate the white sheet against a darker desk/background.
             mask = gray.point(lambda px: 255 if px >= 210 else 0)
             bounds = mask.getbbox()
             if bounds:
@@ -82,7 +81,11 @@ def format_money(amount: Decimal) -> str:
     return f"{amount:,.2f}".replace(",", " ").replace(".", ",") + " ₽"
 
 
-def text_width(draw: ImageDraw.ImageDraw, text: str, font: ImageFont.ImageFont) -> int:
+def text_width(
+    draw: ImageDraw.ImageDraw,
+    text: str,
+    font: ImageFont.ImageFont,
+) -> int:
     box = draw.textbbox((0, 0), text, font=font)
     return box[2] - box[0]
 
@@ -93,8 +96,8 @@ def wrap_text(
     font: ImageFont.ImageFont,
     max_width: int,
 ) -> list[str]:
-    """Wrap text, including long placeholder tokens, to fit the receipt width."""
-    words = text.split()
+    """Wrap text, including long words, to fit the image width."""
+    words = str(text).split()
     if not words:
         return [""]
     lines: list[str] = []
@@ -124,7 +127,11 @@ def wrap_text(
     return lines
 
 
-def make_demo_qr(order_number: str, amount: Decimal, order_datetime: datetime) -> Image.Image:
+def make_demo_qr(
+    order_number: str,
+    amount: Decimal,
+    order_datetime: datetime,
+) -> Image.Image:
     """Create a QR that contains demo metadata only; it is not a payment QR."""
     payload = {
         "kind": "DEMO_ORDER_MOCKUP",
@@ -149,7 +156,7 @@ def make_demo_qr(order_number: str, amount: Decimal, order_datetime: datetime) -
 
 
 def add_demo_watermark(image: Image.Image) -> Image.Image:
-    """Add a subdued gray demo watermark instead of red copy warnings."""
+    """Add the permanent, subdued gray demo watermark."""
     base = image.convert("RGBA")
     width, height = base.size
     overlay = Image.new("RGBA", base.size, (255, 255, 255, 0))
@@ -160,9 +167,13 @@ def add_demo_watermark(image: Image.Image) -> Image.Image:
     tile_w = box[2] - box[0] + 42
     tile_h = box[3] - box[1] + 24
     tile = Image.new("RGBA", (tile_w, tile_h), (255, 255, 255, 0))
-    ImageDraw.Draw(tile).text((18, 7), phrase, font=font, fill=(95, 95, 95, 24))
+    ImageDraw.Draw(tile).text(
+        (18, 7),
+        phrase,
+        font=font,
+        fill=(95, 95, 95, 24),
+    )
     tile = tile.rotate(25, expand=True, resample=Image.Resampling.BICUBIC)
-    # Use just a few widely spaced marks so the receipt remains easy to read.
     for y in range(160, height, 520):
         x = max(8, (width - tile.width) // 2)
         overlay.alpha_composite(tile, (x, y))
@@ -176,12 +187,7 @@ def generate_order_image(
     output_path: str | Path,
     reference_image_path: str | Path | None = None,
 ) -> Path:
-    """Build a new thermal-style demo slip using only the reference aspect ratio.
-
-    This is not a replica of the uploaded document. Brand and legally meaningful
-    receipt details are replaced with generic placeholders. The output has a
-    subdued gray DEMO-MOCKUP label and a clear no-proof-of-payment disclaimer.
-    """
+    """Build a standalone demonstration mockup using configurable display text."""
     output_path = Path(output_path)
     output_path.parent.mkdir(parents=True, exist_ok=True)
 
@@ -195,7 +201,9 @@ def generate_order_image(
     scratch = Image.new("RGB", (PAPER_WIDTH, 100), PAPER)
     measure = ImageDraw.Draw(scratch)
     content_width = PAPER_WIDTH - 2 * MARGIN
-    rows: list[tuple[str, ImageFont.ImageFont, str, tuple[int, int, int], int]] = []
+    rows: list[
+        tuple[str, ImageFont.ImageFont, str, tuple[int, int, int], int]
+    ] = []
 
     def add(
         text: str,
@@ -217,40 +225,43 @@ def generate_order_image(
         add("-" * 47, small, "center", MUTED)
         blank(5)
 
-    # Thermal-printer-inspired composition with neutral placeholder content.
-    add("ДЕМО-СЕРВИС ЗАКАЗОВ", bold, "center")
-    add("[НАЗВАНИЕ ОРГАНИЗАЦИИ — ЗАГЛУШКА]", small, "center")
-    add("[АДРЕС И КОНТАКТЫ — ЗАГЛУШКА]", small, "center")
+    # These user-editable fields are loaded from mockup_config.py.
+    add(cfg.PROJECT_TITLE, bold, "center")
+    add(cfg.PROJECT_SUBTITLE, small, "center")
+    add(cfg.CONTACT_LINE, small, "center")
     add("ДЕМО-МАКЕТ • НЕ ФИСКАЛЬНЫЙ ДОКУМЕНТ", small, "center", MUTED, 3)
     separator()
 
-    add("ДОКУМЕНТ ЗАКАЗА", bold)
-    add(f"НОМЕР ЗАКАЗА: {order_number}")
-    add(f"ДАТА: {order_datetime.strftime('%d.%m.%Y')}")
-    add(f"ВРЕМЯ: {order_datetime.strftime('%H:%M')}")
-    add("ИДЕНТИФИКАТОР ДОКУМЕНТА: [ДЕМО-ЗАГЛУШКА]")
+    add(cfg.DOCUMENT_TITLE, bold)
+    add(f"{cfg.ORDER_NUMBER_LABEL}: {order_number}")
+    add(f"{cfg.DATE_LABEL}: {order_datetime.strftime('%d.%m.%Y')}")
+    add(f"{cfg.TIME_LABEL}: {order_datetime.strftime('%H:%M')}")
+    add("ТИП: ДЕМОНСТРАЦИОННЫЙ МАКЕТ")
     separator()
 
-    add("ПОЗИЦИЯ                         СУММА", bold)
-    add("Демонстрационная позиция")
-    add(f"Количество: 1 шт.                 {format_money(amount)}")
+    add(cfg.ITEM_TITLE, bold)
+    add(cfg.ITEM_DESCRIPTION)
+    add(
+        f"{cfg.QUANTITY_LABEL}: 1 шт.                 {format_money(amount)}"
+    )
+    for extra_line in cfg.EXTRA_LINES:
+        add(extra_line)
     separator()
 
-    add("ИТОГО", bold)
+    add(cfg.TOTAL_TITLE, bold)
     add(format_money(amount), total_font, "right", INK, 4)
-    add("СУММА К ОПЛАТЕ: [НЕ ЯВЛЯЕТСЯ ПЛАТЕЖОМ]")
+    add("СУММА УКАЗАНА ТОЛЬКО ДЛЯ ПРИМЕРА — НЕ ПЛАТЁЖ")
     separator()
 
-    add("ДАННЫЕ ОПЕРАЦИИ", bold)
-    add("Способ оплаты: [ЗАГЛУШКА]")
-    add("Статус: ДЕМОНСТРАЦИОННЫЙ МАКЕТ")
-    add("Банковские и фискальные данные: [НЕ ПРИМЕНЯЮТСЯ]")
-    add("Регистрационные реквизиты: [ЗАГЛУШКА]")
+    add(cfg.OPERATION_TITLE, bold)
+    add("Способ оплаты: не применяется")
+    add("Статус: демонстрационный макет")
+    add("Банковские и фискальные реквизиты отсутствуют")
     separator()
 
-    add("НОМЕР ЗАКАЗА", bold, "center")
+    add(cfg.ORDER_IMAGE_TITLE, bold, "center")
     add(order_number, order_font, "center", INK, 2)
-    add("СОХРАНИТЕ МАКЕТ ДЛЯ ПРИМЕРА", small, "center")
+    add(cfg.ORDER_HINT, small, "center")
     add("ДАННЫЕ ВЫМЫШЛЕНЫ / РЕКВИЗИТЫ НЕ УКАЗАНЫ", small, "center")
     separator()
 
@@ -268,14 +279,19 @@ def generate_order_image(
     draw = ImageDraw.Draw(canvas)
     y = 22
 
-    # Neutral gray top banner.
+    # Permanent top label. It cannot be disabled in mockup_config.py.
     banner = "ДЕМО-МАКЕТ"
     bw = text_width(draw, banner, warning_font)
     bh = 43
     bx0 = (PAPER_WIDTH - min(PAPER_WIDTH - 2 * MARGIN, bw + 26)) // 2
     bx1 = PAPER_WIDTH - bx0
     draw.rectangle((bx0, y, bx1, y + bh), outline=MUTED, width=2)
-    draw.text(((PAPER_WIDTH - bw) // 2, y + 6), banner, font=warning_font, fill=MUTED)
+    draw.text(
+        ((PAPER_WIDTH - bw) // 2, y + 6),
+        banner,
+        font=warning_font,
+        fill=MUTED,
+    )
     y += bh + 15
 
     for text, font, align, color, row_height in rows:
@@ -305,9 +321,15 @@ def generate_order_image(
     fw = text_width(draw, footer, footer_font)
     draw.text(((PAPER_WIDTH - fw) // 2, y), footer, font=footer_font, fill=MUTED)
     y += 31
+
     second_footer = "ДЕМО-МАКЕТ • НЕ ФИСКАЛЬНЫЙ ДОКУМЕНТ"
     sfw = text_width(draw, second_footer, small)
-    draw.text(((PAPER_WIDTH - sfw) // 2, y), second_footer, font=small, fill=MUTED)
+    draw.text(
+        ((PAPER_WIDTH - sfw) // 2, y),
+        second_footer,
+        font=small,
+        fill=MUTED,
+    )
     y += 30
 
     if y + 18 > canvas.height:
