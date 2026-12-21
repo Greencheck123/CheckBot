@@ -1,8 +1,8 @@
 """Create a clearly labeled, thermal-printer-style demonstration order slip.
 
 This is an original mockup, not a fiscal receipt or proof of payment.
-The permanent demo label, watermark, disclaimer, and demo-only QR data
-are generated here and are not user-configurable.
+The label wording is configurable, while the visible sample marking and
+no-payment disclaimer remain mandatory. QR data is demo metadata only.
 """
 from __future__ import annotations
 
@@ -22,6 +22,24 @@ MARGIN = 42
 PAPER = (255, 255, 255)
 INK = (18, 18, 18)
 MUTED = (80, 80, 80)
+
+
+def get_mockup_label() -> str:
+    """Return the chosen label only when it clearly identifies an example."""
+    label = str(getattr(cfg, "MOCKUP_LABEL", "")).strip()
+    normalized = label.upper().replace("Ё", "Е")
+    allowed_markers = (
+        "ДЕМО", "МАКЕТ", "ОБРАЗЕЦ", "УЧЕБН",
+        "НЕ ФИСКАЛЬН", "НЕ НАСТОЯЩ",
+    )
+    if not label or len(label) > 36 or not any(
+        marker in normalized for marker in allowed_markers
+    ):
+        raise ValueError(
+            "MOCKUP_LABEL must clearly say that this is a sample, "
+            "for example: УЧЕБНЫЙ ПРИМЕР or ОБРАЗЕЦ."
+        )
+    return label
 
 
 def load_font(size: int, bold: bool = False) -> ImageFont.ImageFont:
@@ -160,7 +178,7 @@ def add_demo_watermark(image: Image.Image) -> Image.Image:
     base = image.convert("RGBA")
     width, height = base.size
     overlay = Image.new("RGBA", base.size, (255, 255, 255, 0))
-    phrase = "ДЕМО-МАКЕТ"
+    phrase = get_mockup_label()
     font = load_font(28, bold=True)
     measure = ImageDraw.Draw(Image.new("RGBA", (10, 10)))
     box = measure.textbbox((0, 0), phrase, font=font)
@@ -229,14 +247,14 @@ def generate_order_image(
     add(cfg.PROJECT_TITLE, bold, "center")
     add(cfg.PROJECT_SUBTITLE, small, "center")
     add(cfg.CONTACT_LINE, small, "center")
-    add("ДЕМО-МАКЕТ • НЕ ФИСКАЛЬНЫЙ ДОКУМЕНТ", small, "center", MUTED, 3)
+    add(f"{get_mockup_label()} • НЕ ФИСКАЛЬНЫЙ ДОКУМЕНТ", small, "center", MUTED, 3)
     separator()
 
     add(cfg.DOCUMENT_TITLE, bold)
     add(f"{cfg.ORDER_NUMBER_LABEL}: {order_number}")
     add(f"{cfg.DATE_LABEL}: {order_datetime.strftime('%d.%m.%Y')}")
     add(f"{cfg.TIME_LABEL}: {order_datetime.strftime('%H:%M')}")
-    add("ТИП: ДЕМОНСТРАЦИОННЫЙ МАКЕТ")
+    add(f"ТИП: {get_mockup_label()}")
     separator()
 
     add(cfg.ITEM_TITLE, bold)
@@ -255,7 +273,7 @@ def generate_order_image(
 
     add(cfg.OPERATION_TITLE, bold)
     add("Способ оплаты: не применяется")
-    add("Статус: демонстрационный макет")
+    add(f"Статус: {get_mockup_label().lower()}")
     add("Банковские и фискальные реквизиты отсутствуют")
     separator()
 
@@ -280,7 +298,7 @@ def generate_order_image(
     y = 22
 
     # Permanent top label. It cannot be disabled in mockup_config.py.
-    banner = "ДЕМО-МАКЕТ"
+    banner = get_mockup_label()
     bw = text_width(draw, banner, warning_font)
     bh = 43
     bx0 = (PAPER_WIDTH - min(PAPER_WIDTH - 2 * MARGIN, bw + 26)) // 2
@@ -322,7 +340,7 @@ def generate_order_image(
     draw.text(((PAPER_WIDTH - fw) // 2, y), footer, font=footer_font, fill=MUTED)
     y += 31
 
-    second_footer = "ДЕМО-МАКЕТ • НЕ ФИСКАЛЬНЫЙ ДОКУМЕНТ"
+    second_footer = f"{get_mockup_label()} • НЕ ФИСКАЛЬНЫЙ ДОКУМЕНТ"
     sfw = text_width(draw, second_footer, small)
     draw.text(
         ((PAPER_WIDTH - sfw) // 2, y),
