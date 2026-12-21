@@ -1,60 +1,45 @@
 # Order Mockup Bot
 
-Telegram bot that generates an illustrative order-slip PNG. It is an original mockup for examples and testing, not a fiscal receipt and does not prove payment or purchase.
+Бот создаёт оригинальный PNG-макет учебного заказа. Это не фискальный чек и не подтверждение оплаты или покупки.
 
-## Where is mockup_config.py?
+## Где настраивать текст
 
-The file is in the main project folder, directly beside `bot.py` and `receipt_generator.py`:
+Файл `mockup_config.py` лежит в той же папке, что и `bot.py` и `receipt_generator.py`:
 
 `order_mockup_bot_safe\mockup_config.py`
 
-In PyCharm, open the Project panel on the left and refresh the project tree if the new file is not visible. You can also use **File → Open** and select `mockup_config.py` from the folder containing `bot.py`.
+В PyCharm открой слева панель **Project** и выбери `mockup_config.py`. Можно открыть его командой в терминале:
 
-## Change the label instead of "ДЕМО-МАКЕТ"
+```powershell
+notepad .\mockup_config.py
+```
 
-Open `mockup_config.py` and edit this line:
+## Как менять надписи
+
+Меняй текст между кавычками после нужной переменной, сохраняй файл — перезапускать бота не нужно. Следующее изображение будет построено с новыми настройками.
+
+Например:
 
 ```python
-MOCKUP_LABEL = "УЧЕБНЫЙ ПРИМЕР"
+PROJECT_TITLE = "МОЙ ЗАГОЛОВОК"
+PROJECT_SUBTITLE = "Любой дополнительный текст"
+ITEM_TITLE = "Название учебной позиции"
+ITEM_DESCRIPTION = "Моё описание"
+ORDER_HINT = "Моя подпись"
 ```
 
-You can use a clear label such as `"ОБРАЗЕЦ"`, `"УЧЕБНЫЙ ПРИМЕР"`, or `"ДЕМО-МАКЕТ"`. The same text is used in the top frame, diagonal watermark, image footer, and Telegram caption. To keep the image clearly identifiable as a sample, the program rejects labels that do not indicate an example or mockup.
+Можно редактировать заголовок, подзаголовок, контактную строку, названия разделов, подписи даты/времени/номера, описание позиции, количество, заголовок итога, обычные строки блока демонстрации и дополнительные строки в `EXTRA_LINES`.
 
-Other editable text settings in the same file include:
-- project title, subtitle, and contact line;
-- document title and date/time/order-number labels;
-- item name and description;
-- quantity and total headings;
-- extra text lines in `EXTRA_LINES`.
+Надпись `MOCKUP_LABEL` должна явно указывать, что изображение — образец, например `"ОБРАЗЕЦ"`, `"УЧЕБНЫЙ ПРИМЕР"` или `"ДЕМО-МАКЕТ"`. Служебные предупреждения о том, что изображение не является фискальным чеком и не подтверждает оплату, нельзя отключить или заменить произвольной надписью.
 
-Save `mockup_config.py` and create the next image. Restart the bot after changing the file so the new settings are loaded.
+## Запуск
 
-The image will always retain a clear notice that it is not a fiscal receipt and does not confirm payment or purchase. The QR code contains demo metadata only, not payment data.
-
-## Windows setup
-
-Open PowerShell in the folder containing `bot.py`, then run:
+В PowerShell из папки проекта:
 
 ```powershell
-py -m venv .venv
 .\.venv\Scripts\python.exe -m pip install -r requirements.txt
-```
-
-Copy `.env.example` to `.env` and add your current Telegram bot token. Never commit `.env` to GitHub.
-
-If HAPP-Xray is in use and aiogram cannot reach Telegram, add the local proxy URL shown in HAPP-Xray to `.env`, for example `TELEGRAM_PROXY=socks5://127.0.0.1:YOUR_SOCKS_PORT`. Use the actual listener type and port displayed by HAPP-Xray.
-
-Start the bot:
-
-```powershell
+.\.venv\Scripts\python.exe -m py_compile bot.py receipt_generator.py mockup_config.py
 .\.venv\Scripts\python.exe bot.py
 ```
 
-## Bot flow
-
-- `/start` — show instructions
-- `/create` — start a new mockup; the bot asks for the amount
-- Enter amount and order number
-- Choose current date/time or enter date/time manually (`DD.MM.YYYY HH:MM`)
-- The bot sends a PNG
-- `/cancel` — cancel the current process
+Секретный токен Telegram хранится только в локальном файле `.env`. Не загружай его в GitHub.
