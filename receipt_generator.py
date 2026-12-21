@@ -276,7 +276,7 @@ def generate_order_image(
     separator()
 
     add("QR-КОД: ССЫЛКА НА ИНФОРМАЦИОННУЮ СТРАНИЦУ", small, "center", MUTED)
-    qr_image = make_demo_link_qr(str(getattr(cfg, "QR_URL", "")))
+    qr_image = make_demo_link_qr(str(getattr(cfg, "QR_URL", "https://example.com")))
 
     content_height = 30 + sum(row[4] for row in rows) + 24 + qr_image.height + 115
     desired_height = int(PAPER_WIDTH * reference_aspect_ratio(reference_image_path))
