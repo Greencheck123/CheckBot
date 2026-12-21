@@ -14,12 +14,30 @@ Copy-Item .env.example .env
 notepad .env
 ```
 
-3. Paste your Telegram bot token after `BOT_TOKEN=` and save `.env`.
-4. Start:
+3. Put your current Telegram bot token after `BOT_TOKEN=` in `.env`. Do not commit `.env` to GitHub.
+4. If this computer uses HAPP-Xray and aiogram cannot reach Telegram, add the local proxy URL shown in HAPP-Xray:
+
+```dotenv
+TELEGRAM_PROXY=socks5://127.0.0.1:YOUR_SOCKS_PORT
+```
+
+Use the actual listener type and port displayed by HAPP-Xray. Supported proxy types are HTTP CONNECT and SOCKS4/4a/5. Leave the setting empty when the Windows network route works for Python.
+
+5. Start:
 
 ```powershell
 .\.venv\Scripts\python.exe bot.py
 ```
+
+## Network diagnosis
+
+Stop all running copies of the bot, then run:
+
+```powershell
+.\.venv\Scripts\python.exe test_telegram_connection.py
+```
+
+The test uses the same aiogram HTTP session and the same proxy-selection logic as the bot. It checks both `getMe` and a short `getUpdates` long poll. Do not send anyone your `.env` file or bot token.
 
 ## Bot flow
 
