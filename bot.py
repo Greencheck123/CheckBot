@@ -87,7 +87,7 @@ def validate_order_number(raw: str) -> str | None:
     value = raw.strip()
     if not value or len(value) > 40:
         return None
-    if not re.fullmatch(r"[\wА-Яа-яЁё№/#.-]+", value, flags=re.UNICODE):
+    if not re.fullmatch(r"[\\wА-Яа-яЁё№/#.-]+", value, flags=re.UNICODE):
         return None
     return value
 
@@ -107,9 +107,7 @@ def parse_datetime(raw: str) -> datetime | None:
     return None
 
 
-async def clear_state_and_files(state: FSMContext) -> None:
-    # Kept as a single helper so /start, /create and /cancel all reset
-    # the conversation consistently. No example photo is requested or stored.
+async def clear_state(state: FSMContext) -> None:
     await state.clear()
 
 
@@ -121,7 +119,7 @@ async def ask_amount(message: Message, state: FSMContext) -> None:
 
 
 async def begin_creation(message: Message, state: FSMContext) -> None:
-    await clear_state_and_files(state)
+    await clear_state(state)
     await ask_amount(message, state)
 
 
@@ -143,7 +141,7 @@ async def main() -> None:
 
         @dp.message(CommandStart())
         async def command_start(message: Message, state: FSMContext) -> None:
-            await clear_state_and_files(state)
+            await clear_state(state)
             await message.answer(
                 "Привет! Я создаю демонстрационные PNG-макеты заказов.\n\n"
                 "Отправь /create, введи сумму и номер заказа, затем выбери "
@@ -158,7 +156,7 @@ async def main() -> None:
 
         @dp.message(Command("cancel"))
         async def command_cancel(message: Message, state: FSMContext) -> None:
-            await clear_state_and_files(state)
+            await clear_state(state)
             await message.answer(
                 "Создание отменено. Для нового макета отправь /create."
             )
@@ -209,7 +207,7 @@ async def main() -> None:
             order_number = data["order_number"]
 
             safe_order = re.sub(
-                r"[^\w.-]",
+                r"[^\\w.-]",
                 "_",
                 order_number,
                 flags=re.UNICODE,
@@ -262,7 +260,7 @@ async def main() -> None:
             await callback.answer()
 
             if choice == "cancel":
-                await clear_state_and_files(state)
+                await clear_state(state)
                 if callback.message:
                     await callback.message.edit_text(
                         "Создание отменено. Для нового макета отправь /create."
