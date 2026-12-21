@@ -2,8 +2,8 @@
 
 The uploaded reference image is inspected only for page proportions. Its text,
 brand, logos, fiscal/tax/banking identifiers and QR code are not copied,
-removed, or replaced. Each generated image is clearly marked as a copy and
-not proof of payment.
+removed, or replaced. Generated files use a subdued gray demo label and clearly
+state that they are not fiscal receipts or proof of payment.
 """
 from __future__ import annotations
 
@@ -21,7 +21,7 @@ MARGIN = 42
 PAPER = (255, 255, 255)
 INK = (18, 18, 18)
 MUTED = (80, 80, 80)
-WARNING = (150, 0, 0)
+WARNING = (92, 92, 92)
 
 
 def load_font(size: int, bold: bool = False) -> ImageFont.ImageFont:
@@ -148,23 +148,24 @@ def make_demo_qr(order_number: str, amount: Decimal, order_datetime: datetime) -
     return result
 
 
-def add_copy_watermark(image: Image.Image) -> Image.Image:
-    """Stamp the full page so it cannot be mistaken for an original receipt."""
+def add_demo_watermark(image: Image.Image) -> Image.Image:
+    """Add a subdued gray demo watermark instead of red copy warnings."""
     base = image.convert("RGBA")
     width, height = base.size
     overlay = Image.new("RGBA", base.size, (255, 255, 255, 0))
-    phrase = "КОПИЯ • НЕ ОРИГИНАЛ"
-    font = load_font(34, bold=True)
+    phrase = "ДЕМО-МАКЕТ"
+    font = load_font(28, bold=True)
     measure = ImageDraw.Draw(Image.new("RGBA", (10, 10)))
     box = measure.textbbox((0, 0), phrase, font=font)
     tile_w = box[2] - box[0] + 42
     tile_h = box[3] - box[1] + 24
     tile = Image.new("RGBA", (tile_w, tile_h), (255, 255, 255, 0))
-    ImageDraw.Draw(tile).text((18, 7), phrase, font=font, fill=(145, 0, 0, 78))
+    ImageDraw.Draw(tile).text((18, 7), phrase, font=font, fill=(95, 95, 95, 24))
     tile = tile.rotate(25, expand=True, resample=Image.Resampling.BICUBIC)
-    for y in range(-tile.height, height + tile.height, 235):
-        for x in range(-tile.width, width + tile.width, 405):
-            overlay.alpha_composite(tile, (x, y))
+    # Use just a few widely spaced marks so the receipt remains easy to read.
+    for y in range(160, height, 520):
+        x = max(8, (width - tile.width) // 2)
+        overlay.alpha_composite(tile, (x, y))
     return Image.alpha_composite(base, overlay).convert("RGB")
 
 
@@ -178,8 +179,8 @@ def generate_order_image(
     """Build a new thermal-style demo slip using only the reference aspect ratio.
 
     This is not a replica of the uploaded document. Brand and legally meaningful
-    receipt details are replaced with generic placeholders, and the output has
-    permanent COPY / NOT ORIGINAL / NOT PROOF OF PAYMENT markings.
+    receipt details are replaced with generic placeholders. The output has a
+    subdued gray DEMO-MOCKUP label and a clear no-proof-of-payment disclaimer.
     """
     output_path = Path(output_path)
     output_path.parent.mkdir(parents=True, exist_ok=True)
@@ -220,7 +221,7 @@ def generate_order_image(
     add("ДЕМО-СЕРВИС ЗАКАЗОВ", bold, "center")
     add("[НАЗВАНИЕ ОРГАНИЗАЦИИ — ЗАГЛУШКА]", small, "center")
     add("[АДРЕС И КОНТАКТЫ — ЗАГЛУШКА]", small, "center")
-    add("ОБРАЗЕЦ • НЕ ФИСКАЛЬНЫЙ ДОКУМЕНТ", warning_font, "center", WARNING, 3)
+    add("ДЕМО-МАКЕТ • НЕ ФИСКАЛЬНЫЙ ДОКУМЕНТ", small, "center", MUTED, 3)
     separator()
 
     add("ДОКУМЕНТ ЗАКАЗА", bold)
@@ -267,14 +268,14 @@ def generate_order_image(
     draw = ImageDraw.Draw(canvas)
     y = 22
 
-    # Permanent top banner.
-    banner = "КОПИЯ • НЕ ОРИГИНАЛ"
+    # Neutral gray top banner.
+    banner = "ДЕМО-МАКЕТ"
     bw = text_width(draw, banner, warning_font)
     bh = 43
     bx0 = (PAPER_WIDTH - min(PAPER_WIDTH - 2 * MARGIN, bw + 26)) // 2
     bx1 = PAPER_WIDTH - bx0
-    draw.rectangle((bx0, y, bx1, y + bh), outline=WARNING, width=3)
-    draw.text(((PAPER_WIDTH - bw) // 2, y + 6), banner, font=warning_font, fill=WARNING)
+    draw.rectangle((bx0, y, bx1, y + bh), outline=MUTED, width=2)
+    draw.text(((PAPER_WIDTH - bw) // 2, y + 6), banner, font=warning_font, fill=MUTED)
     y += bh + 15
 
     for text, font, align, color, row_height in rows:
@@ -302,11 +303,11 @@ def generate_order_image(
     footer = "НЕ ПОДТВЕРЖДАЕТ ОПЛАТУ ИЛИ ПОКУПКУ"
     footer_font = load_font(18, bold=True)
     fw = text_width(draw, footer, footer_font)
-    draw.text(((PAPER_WIDTH - fw) // 2, y), footer, font=footer_font, fill=WARNING)
+    draw.text(((PAPER_WIDTH - fw) // 2, y), footer, font=footer_font, fill=MUTED)
     y += 31
-    second_footer = "ДЕМОНСТРАЦИОННЫЙ МАКЕТ • НЕ ОРИГИНАЛ"
+    second_footer = "ДЕМО-МАКЕТ • НЕ ФИСКАЛЬНЫЙ ДОКУМЕНТ"
     sfw = text_width(draw, second_footer, small)
-    draw.text(((PAPER_WIDTH - sfw) // 2, y), second_footer, font=small, fill=WARNING)
+    draw.text(((PAPER_WIDTH - sfw) // 2, y), second_footer, font=small, fill=MUTED)
     y += 30
 
     if y + 18 > canvas.height:
@@ -314,6 +315,6 @@ def generate_order_image(
         extended.paste(canvas, (0, 0))
         canvas = extended
 
-    canvas = add_copy_watermark(canvas)
+    canvas = add_demo_watermark(canvas)
     canvas.save(output_path, format="PNG", optimize=True, dpi=(203, 203))
     return output_path
