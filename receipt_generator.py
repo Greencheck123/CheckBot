@@ -10,11 +10,10 @@ from types import SimpleNamespace
 from urllib.parse import urlsplit
 
 import qrcode
-from PIL import Image, ImageDraw, ImageFont, ImageOps
+from PIL import Image, ImageDraw, ImageFont
 
 
 CONFIG_PATH = Path(__file__).with_name("mockup_config.py")
-TEMPLATE_PATH = Path(__file__).with_name("mockup_template.txt")
 
 PAPER_WIDTH = 760
 MARGIN = 42
@@ -22,9 +21,48 @@ PAPER = (255, 255, 255)
 INK = (18, 18, 18)
 MUTED = (80, 80, 80)
 
+# ============================================================
+# EDIT YOUR DOCUMENT TEXT HERE.
+#
+# Supported automatic fields:
+#   {number} / {order_number} - order number entered in Telegram
+#   {date}                    - date
+#   {time}                    - time
+#   {datetime}                - date and time together
+#   {amount}                 - amount entered in Telegram
+#   {qr_url}                 - link configured in mockup_config.py
+#
+# Put [[QR]] on a separate line where the QR image should appear.
+# Lines beginning with "# " are bold headings.
+# Lines beginning with "> " are centered.
+# A line with "---" becomes a divider.
+# ============================================================
+
+ORDER_TEMPLATE = """# УЧЕБНЫЙ ЗАКАЗ
+
+Название учебного проекта
+Описание примера или товара
+
+Номер заказа: {number}
+Дата: {date}
+Время: {time}
+Дата и время: {datetime}
+Сумма для примера: {amount}
+
+---
+
+# ИНФОРМАЦИЯ О ЗАКАЗЕ
+
+Здесь напиши описание своего заказа.
+Можно свободно менять и добавлять обычные строки.
+
+Информационная страница: {qr_url}
+[[QR]]
+"""
+
 
 def load_mockup_config() -> SimpleNamespace:
-    """Load current marking settings."""
+    """Load current marking and QR settings for each generated image."""
     if not CONFIG_PATH.is_file():
         raise FileNotFoundError(f"Не найден файл настроек: {CONFIG_PATH}")
     return SimpleNamespace(**runpy.run_path(str(CONFIG_PATH)))
@@ -34,7 +72,7 @@ cfg = load_mockup_config()
 
 
 def get_mockup_label() -> str:
-    """Return user wording followed by a permanent sample indication."""
+    """Return a short custom label followed by a permanent sample indication."""
     custom_text = str(getattr(cfg, "MOCKUP_LABEL_TEXT", "")).strip()
     if len(custom_text) > 28 or "\n" in custom_text or "\r" in custom_text:
         raise ValueError("MOCKUP_LABEL_TEXT: максимум 28 символов в одну строку.")
@@ -67,33 +105,6 @@ def load_font(size: int, bold: bool = False) -> ImageFont.ImageFont:
     return ImageFont.load_default()
 
 
-def reference_aspect_ratio(reference_image_path: str | Path | None) -> float:
-    """Read geometry only; never use reference pixels in the final image."""
-    fallback_ratio = 2.45
-    if not reference_image_path:
-        return fallback_ratio
-    try:
-        with Image.open(reference_image_path) as source:
-            image = ImageOps.exif_transpose(source).convert("RGB")
-            image.thumbnail((600, 900))
-            width, height = image.size
-            if width < 2 or height < 2:
-                return fallback_ratio
-            gray = ImageOps.grayscale(image)
-            mask = gray.point(lambda px: 255 if px >= 210 else 0)
-            bounds = mask.getbbox()
-            if bounds:
-                left, top, right, bottom = bounds
-                box_w = max(1, right - left)
-                box_h = max(1, bottom - top)
-                ratio = box_h / box_w
-                if 1.25 <= ratio <= 5.0:
-                    return max(1.7, min(3.8, ratio))
-            return max(1.7, min(3.8, height / width))
-    except (OSError, ValueError):
-        return fallback_ratio
-
-
 def format_money(amount: Decimal) -> str:
     return f"{amount:,.2f}".replace(",", " ").replace(".", ",") + " ₽"
 
@@ -113,7 +124,7 @@ def wrap_text(
     font: ImageFont.ImageFont,
     max_width: int,
 ) -> list[str]:
-    """Wrap text, including long words, to fit the image width."""
+    """Wrap words and long unbroken strings to fit the image width."""
     words = str(text).split()
     if not words:
         return [""]
@@ -144,9 +155,8 @@ def wrap_text(
     return lines
 
 
-
 def make_demo_link_qr(url: str) -> Image.Image:
-    """Create a QR code for an informational HTTPS page used by the demo."""
+    """Create a QR code for an HTTPS information page used by the demo."""
     value = str(url).strip()
     if len(value) > 2048:
         raise ValueError("QR_URL слишком длинная (максимум 2048 символов).")
@@ -154,6 +164,7 @@ def make_demo_link_qr(url: str) -> Image.Image:
         parts = urlsplit(value)
     except ValueError as exc:
         raise ValueError("QR_URL должна быть корректной HTTPS-ссылкой.") from exc
+
     if (
         parts.scheme.lower() != "https"
         or not parts.hostname
@@ -161,8 +172,7 @@ def make_demo_link_qr(url: str) -> Image.Image:
         or parts.password
     ):
         raise ValueError(
-            "QR_URL должна быть HTTPS-ссылкой на информационную страницу "
-            "учебного проекта, а не платёжной ссылкой."
+            "QR_URL должна быть HTTPS-ссылкой на информационную страницу."
         )
 
     qr = qrcode.QRCode(
@@ -180,25 +190,21 @@ def make_demo_link_qr(url: str) -> Image.Image:
     image.thumbnail((180, 180))
     return image
 
-def load_and_fill_template(
+
+def render_template(
     amount: Decimal,
     order_number: str,
     order_datetime: datetime,
 ) -> list[str]:
-    """Load the user template and replace only the supported dynamic fields."""
-    if not TEMPLATE_PATH.is_file():
-        raise FileNotFoundError(
-            f"Не найден {TEMPLATE_PATH.name}. Положи его рядом с bot.py."
-        )
-
-    template = TEMPLATE_PATH.read_text(encoding="utf-8-sig")
+    """Substitute only order values into the code-defined text template."""
+    template = ORDER_TEMPLATE
     if not template.strip():
-        raise ValueError("Файл mockup_template.txt пустой.")
+        raise ValueError("ORDER_TEMPLATE в receipt_generator.py пустой.")
     if len(template) > 12000:
-        raise ValueError("Шаблон слишком большой: максимум 12000 символов.")
+        raise ValueError("ORDER_TEMPLATE слишком большой: максимум 12000 символов.")
 
-    # Keep the custom layout suitable for an illustrative sample, not a payment
-    # confirmation or a replica of a real fiscal receipt.
+    # This project renders an original order mockup, not a fiscal receipt
+    # or bank/payment confirmation.
     forbidden = re.compile(
         r"кассов(?:ый|ого)\s+чек|фискальн\w*|оплачено|"
         r"оплата\s+(?:получена|подтверждена|прошла)|"
@@ -208,9 +214,8 @@ def load_and_fill_template(
     )
     if forbidden.search(template):
         raise ValueError(
-            "Шаблон содержит фразы или реквизиты, которые могут выдать "
-            "макет за настоящий платёжный/фискальный документ. "
-            "Используй текст учебного заказа."
+            "ORDER_TEMPLATE должен описывать самостоятельный учебный заказ, "
+            "а не настоящий фискальный чек или банковское подтверждение."
         )
 
     qr_url = str(getattr(cfg, "QR_URL", "")).strip()
@@ -230,7 +235,7 @@ def load_and_fill_template(
         raise ValueError(
             "Неизвестный плейсхолдер: "
             + ", ".join("{" + item + "}" for item in unknown)
-            + ". Доступны: {number}, {date}, {time}, {datetime}, {amount}."
+            + ". Доступны: {number}, {date}, {time}, {datetime}, {amount}, {qr_url}."
         )
 
     try:
@@ -240,6 +245,10 @@ def load_and_fill_template(
 
     if "{" in rendered or "}" in rendered:
         raise ValueError("В шаблоне остались незакрытые фигурные скобки.")
+
+    if rendered.splitlines().count("[[QR]]") != 1:
+        raise ValueError("Добавь ровно одну строку [[QR]] в ORDER_TEMPLATE.")
+
     return rendered.splitlines()
 
 
@@ -250,18 +259,12 @@ def generate_order_image(
     output_path: str | Path,
     reference_image_path: str | Path | None = None,
 ) -> Path:
-    """Render the fully editable text template as a clearly marked order mockup."""
+    """Render the code-defined template with dynamic fields and a QR."""
     global cfg
     cfg = load_mockup_config()
-    label = get_mockup_label()
-    template_lines = load_and_fill_template(amount, order_number, order_datetime)
 
+    lines = render_template(amount, order_number, order_datetime)
     qr_image = make_demo_link_qr(str(getattr(cfg, "QR_URL", "")))
-    if sum(1 for line in template_lines if line.strip() == "[[QR]]") != 1:
-        raise ValueError(
-            "Добавь ровно одну строку [[QR]] в mockup_template.txt "
-            "там, где должен находиться QR-код."
-        )
 
     output_path = Path(output_path)
     output_path.parent.mkdir(parents=True, exist_ok=True)
@@ -274,6 +277,7 @@ def generate_order_image(
     scratch = Image.new("RGB", (PAPER_WIDTH, 100), PAPER)
     measure = ImageDraw.Draw(scratch)
     content_width = PAPER_WIDTH - 2 * MARGIN
+
     rows: list[
         tuple[str, ImageFont.ImageFont, str, tuple[int, int, int], int]
     ] = []
@@ -294,49 +298,44 @@ def generate_order_image(
         rows.append(("", small, "left", MUTED, height))
 
     first_text_line = True
-    for template_line in template_lines:
+    for template_line in lines:
         stripped = template_line.strip()
+
         if not stripped:
             blank(12)
-            continue
-        if stripped == "[[QR]]":
-            rows.append(("[[QR]]", small, "center", MUTED, 0))
+        elif stripped == "[[QR]]":
+            rows.append(("[[QR]]", small, "center", MUTED, qr_image.height + 12))
             first_text_line = False
-            continue
-        if stripped == "---":
+        elif stripped == "---":
             add("-" * 44, small, "center", MUTED)
             blank(5)
-            continue
-        if stripped.startswith("# "):
+        elif stripped.startswith("# "):
             add(stripped[2:], bold, "left", INK, 2)
             first_text_line = False
-            continue
-        if stripped.startswith("> "):
+        elif stripped.startswith("> "):
             add(stripped[2:], small, "center", MUTED)
             first_text_line = False
-            continue
-        if first_text_line:
+        elif first_text_line:
             add(stripped, bold, "center", INK, 2)
             first_text_line = False
         else:
             add(stripped, regular)
 
-    # The page height includes the QR image and the fixed bottom disclaimer.
-    content_height = (
-        22
-        + sum(row[4] for row in rows)
-        + qr_image.height
-        + 12
-        + 12
-        + 2 * 24
-        + 28
+    label = get_mockup_label()
+    footer_lines = (
+        f"{label} • НЕ ЯВЛЯЕТСЯ ФИСКАЛЬНЫМ ДОКУМЕНТОМ",
+        "НЕ ПОДТВЕРЖДАЕТ ОПЛАТУ ИЛИ ПОКУПКУ",
     )
-    desired_height = int(PAPER_WIDTH * reference_aspect_ratio(reference_image_path))
-    page_height = max(content_height, desired_height)
-    blank_count = sum(1 for row in rows if not row[0])
-    extra = max(0, page_height - content_height)
-    per_blank, remainder = divmod(extra, max(1, blank_count))
+    footer_height = 10
+    for footer_line in footer_lines:
+        footer_height += len(
+            wrap_text(measure, footer_line, footer_font, content_width)
+        ) * 23
 
+    page_height = max(
+        220,
+        22 + sum(row[4] for row in rows) + 10 + footer_height + 18,
+    )
     canvas = Image.new("RGB", (PAPER_WIDTH, page_height), PAPER)
     draw = ImageDraw.Draw(canvas)
     y = 22
@@ -361,22 +360,14 @@ def generate_order_image(
             draw.text((x, y), text, font=font, fill=color)
             y += row_height
         else:
-            y += row_height + per_blank
-            if remainder:
-                y += 1
-                remainder -= 1
+            y += row_height
 
     y += 10
-    footer_lines = (
-        f"{label} • НЕ ЯВЛЯЕТСЯ ФИСКАЛЬНЫМ ДОКУМЕНТОМ",
-        "НЕ ПОДТВЕРЖДАЕТ ОПЛАТУ ИЛИ ПОКУПКУ",
-    )
     for footer_line in footer_lines:
-        wrapped = wrap_text(draw, footer_line, footer_font, PAPER_WIDTH - 2 * MARGIN)
-        for line in wrapped:
-            fw = text_width(draw, line, footer_font)
+        for line in wrap_text(draw, footer_line, footer_font, content_width):
+            width = text_width(draw, line, footer_font)
             draw.text(
-                ((PAPER_WIDTH - fw) // 2, y),
+                ((PAPER_WIDTH - width) // 2, y),
                 line,
                 font=footer_font,
                 fill=MUTED,
