@@ -303,8 +303,8 @@ async def main() -> None:
                     order_datetime=order_datetime,
                     output_path=output_path,
                 )
-                await target_message.answer_document(
-                    FSInputFile(output_path, filename="order_mockup_demo.png"),
+                await target_message.answer_photo(
+                    FSInputFile(output_path),
                     caption=(
                         f"{get_mockup_label()}. Не является фискальным чеком "
                         "и не подтверждает оплату или покупку."
