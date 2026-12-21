@@ -25,7 +25,7 @@ from aiogram.types import (
 )
 from dotenv import load_dotenv
 
-from receipt_generator import generate_order_image
+from receipt_generator import generate_order_image, get_mockup_label
 
 
 BASE_DIR = Path(__file__).resolve().parent
@@ -304,7 +304,7 @@ async def main() -> None:
                 await target_message.answer_document(
                     FSInputFile(output_path, filename="order_mockup_demo.png"),
                     caption=(
-                        "ДЕМО-МАКЕТ. Не является фискальным чеком "
+                        f"{get_mockup_label()}. Не является фискальным чеком "
                         "и не подтверждает оплату или покупку."
                     ),
                 )
