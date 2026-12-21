@@ -243,30 +243,6 @@ def load_and_fill_template(
     return rendered.splitlines()
 
 
-def add_demo_watermark(image: Image.Image, phrase: str) -> Image.Image:
-    """Add permanent gray sample markings to the generated page."""
-    base = image.convert("RGBA")
-    width, height = base.size
-    overlay = Image.new("RGBA", base.size, (255, 255, 255, 0))
-    font = load_font(28, bold=True)
-    measure = ImageDraw.Draw(Image.new("RGBA", (10, 10)))
-    box = measure.textbbox((0, 0), phrase, font=font)
-    tile_w = box[2] - box[0] + 42
-    tile_h = box[3] - box[1] + 24
-    tile = Image.new("RGBA", (tile_w, tile_h), (255, 255, 255, 0))
-    ImageDraw.Draw(tile).text(
-        (18, 7),
-        phrase,
-        font=font,
-        fill=(95, 95, 95, 34),
-    )
-    tile = tile.rotate(25, expand=True, resample=Image.Resampling.BICUBIC)
-    for y in range(160, height, 520):
-        x = max(8, (width - tile.width) // 2)
-        overlay.alpha_composite(tile, (x, y))
-    return Image.alpha_composite(base, overlay).convert("RGB")
-
-
 def generate_order_image(
     amount: Decimal,
     order_number: str,
@@ -274,19 +250,26 @@ def generate_order_image(
     output_path: str | Path,
     reference_image_path: str | Path | None = None,
 ) -> Path:
-    """Render the custom text template with order data in a marked sample."""
+    """Render the fully editable text template as a clearly marked order mockup."""
     global cfg
     cfg = load_mockup_config()
     label = get_mockup_label()
     template_lines = load_and_fill_template(amount, order_number, order_datetime)
 
+    qr_image = make_demo_link_qr(str(getattr(cfg, "QR_URL", "")))
+    if sum(1 for line in template_lines if line.strip() == "[[QR]]") != 1:
+        raise ValueError(
+            "Добавь ровно одну строку [[QR]] в mockup_template.txt "
+            "там, где должен находиться QR-код."
+        )
+
     output_path = Path(output_path)
     output_path.parent.mkdir(parents=True, exist_ok=True)
 
     regular = load_font(19)
-    small = load_font(17)
+    small = load_font(16)
     bold = load_font(24, bold=True)
-    warning_font = load_font(21, bold=True)
+    footer_font = load_font(16, bold=True)
 
     scratch = Image.new("RGB", (PAPER_WIDTH, 100), PAPER)
     measure = ImageDraw.Draw(scratch)
@@ -316,6 +299,10 @@ def generate_order_image(
         if not stripped:
             blank(12)
             continue
+        if stripped == "[[QR]]":
+            rows.append(("[[QR]]", small, "center", MUTED, 0))
+            first_text_line = False
+            continue
         if stripped == "---":
             add("-" * 44, small, "center", MUTED)
             blank(5)
@@ -334,8 +321,16 @@ def generate_order_image(
         else:
             add(stripped, regular)
 
-    # Reserve room for the permanent sample mark, link QR, and disclaimer.
-    content_height = 430 + sum(row[4] for row in rows)
+    # The page height includes the QR image and the fixed bottom disclaimer.
+    content_height = (
+        22
+        + sum(row[4] for row in rows)
+        + qr_image.height
+        + 12
+        + 12
+        + 2 * 24
+        + 28
+    )
     desired_height = int(PAPER_WIDTH * reference_aspect_ratio(reference_image_path))
     page_height = max(content_height, desired_height)
     blank_count = sum(1 for row in rows if not row[0])
@@ -346,21 +341,15 @@ def generate_order_image(
     draw = ImageDraw.Draw(canvas)
     y = 22
 
-    # Permanent top label; it is deliberately not part of the editable text file.
-    bw = text_width(draw, label, warning_font)
-    bh = 43
-    bx0 = (PAPER_WIDTH - min(PAPER_WIDTH - 2 * MARGIN, bw + 26)) // 2
-    bx1 = PAPER_WIDTH - bx0
-    draw.rectangle((bx0, y, bx1, y + bh), outline=MUTED, width=2)
-    draw.text(
-        ((PAPER_WIDTH - bw) // 2, y + 6),
-        label,
-        font=warning_font,
-        fill=MUTED,
-    )
-    y += bh + 15
-
     for text, font, align, color, row_height in rows:
+        if text == "[[QR]]":
+            canvas.paste(
+                qr_image,
+                ((PAPER_WIDTH - qr_image.width) // 2, y),
+            )
+            y += qr_image.height + 12
+            continue
+
         if text:
             width = text_width(draw, text, font)
             if align == "center":
@@ -378,44 +367,26 @@ def generate_order_image(
                 remainder -= 1
 
     y += 10
-    qr_caption = "QR-КОД: ССЫЛКА НА УЧЕБНЫЙ ПРОЕКТ"
-    qr_caption_font = load_font(17, bold=True)
-    qr_caption_width = text_width(draw, qr_caption, qr_caption_font)
-    draw.text(
-        ((PAPER_WIDTH - qr_caption_width) // 2, y),
-        qr_caption,
-        font=qr_caption_font,
-        fill=MUTED,
+    footer_lines = (
+        f"{label} • НЕ ЯВЛЯЕТСЯ ФИСКАЛЬНЫМ ДОКУМЕНТОМ",
+        "НЕ ПОДТВЕРЖДАЕТ ОПЛАТУ ИЛИ ПОКУПКУ",
     )
-    y += 27
-    qr_image = make_demo_link_qr(str(getattr(cfg, "QR_URL", "")))
-    canvas.paste(
-        qr_image,
-        ((PAPER_WIDTH - qr_image.width) // 2, y),
-    )
-    y += qr_image.height + 12
-
-    footer = "НЕ ПОДТВЕРЖДАЕТ ОПЛАТУ ИЛИ ПОКУПКУ"
-    footer_font = load_font(18, bold=True)
-    fw = text_width(draw, footer, footer_font)
-    draw.text(((PAPER_WIDTH - fw) // 2, y), footer, font=footer_font, fill=MUTED)
-    y += 31
-
-    second_footer = f"{label} • НЕ ФИСКАЛЬНЫЙ ДОКУМЕНТ"
-    sfw = text_width(draw, second_footer, small)
-    draw.text(
-        ((PAPER_WIDTH - sfw) // 2, y),
-        second_footer,
-        font=small,
-        fill=MUTED,
-    )
-    y += 30
+    for footer_line in footer_lines:
+        wrapped = wrap_text(draw, footer_line, footer_font, PAPER_WIDTH - 2 * MARGIN)
+        for line in wrapped:
+            fw = text_width(draw, line, footer_font)
+            draw.text(
+                ((PAPER_WIDTH - fw) // 2, y),
+                line,
+                font=footer_font,
+                fill=MUTED,
+            )
+            y += 23
 
     if y + 18 > canvas.height:
         extended = Image.new("RGB", (PAPER_WIDTH, y + 18), PAPER)
         extended.paste(canvas, (0, 0))
         canvas = extended
 
-    canvas = add_demo_watermark(canvas, label)
     canvas.save(output_path, format="PNG", optimize=True, dpi=(203, 203))
     return output_path
