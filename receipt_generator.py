@@ -7,7 +7,9 @@ from datetime import datetime
 from decimal import Decimal
 from pathlib import Path
 from types import SimpleNamespace
+from urllib.parse import urlsplit
 
+import qrcode
 from PIL import Image, ImageDraw, ImageFont, ImageOps
 
 
@@ -142,6 +144,42 @@ def wrap_text(
     return lines
 
 
+
+def make_demo_link_qr(url: str) -> Image.Image:
+    """Create a QR code for an informational HTTPS page used by the demo."""
+    value = str(url).strip()
+    if len(value) > 2048:
+        raise ValueError("QR_URL слишком длинная (максимум 2048 символов).")
+    try:
+        parts = urlsplit(value)
+    except ValueError as exc:
+        raise ValueError("QR_URL должна быть корректной HTTPS-ссылкой.") from exc
+    if (
+        parts.scheme.lower() != "https"
+        or not parts.hostname
+        or parts.username
+        or parts.password
+    ):
+        raise ValueError(
+            "QR_URL должна быть HTTPS-ссылкой на информационную страницу "
+            "учебного проекта, а не платёжной ссылкой."
+        )
+
+    qr = qrcode.QRCode(
+        version=None,
+        error_correction=qrcode.constants.ERROR_CORRECT_M,
+        box_size=5,
+        border=2,
+    )
+    qr.add_data(value)
+    qr.make(fit=True)
+    image = qr.make_image(
+        fill_color="black",
+        back_color="white",
+    ).convert("RGB")
+    image.thumbnail((180, 180))
+    return image
+
 def load_and_fill_template(
     amount: Decimal,
     order_number: str,
@@ -175,6 +213,7 @@ def load_and_fill_template(
             "Используй текст учебного заказа."
         )
 
+    qr_url = str(getattr(cfg, "QR_URL", "")).strip()
     values = {
         "number": order_number,
         "order_number": order_number,
@@ -182,6 +221,7 @@ def load_and_fill_template(
         "time": order_datetime.strftime("%H:%M"),
         "datetime": order_datetime.strftime("%d.%m.%Y %H:%M"),
         "amount": format_money(amount),
+        "qr_url": qr_url,
     }
 
     placeholders = re.findall(r"\{([^{}]+)\}", template)
@@ -294,8 +334,8 @@ def generate_order_image(
         else:
             add(stripped, regular)
 
-    # Includes the top label, bottom disclaimer, and page margins.
-    content_height = 180 + sum(row[4] for row in rows)
+    # Reserve room for the permanent sample mark, link QR, and disclaimer.
+    content_height = 430 + sum(row[4] for row in rows)
     desired_height = int(PAPER_WIDTH * reference_aspect_ratio(reference_image_path))
     page_height = max(content_height, desired_height)
     blank_count = sum(1 for row in rows if not row[0])
@@ -338,6 +378,23 @@ def generate_order_image(
                 remainder -= 1
 
     y += 10
+    qr_caption = "QR-КОД: ССЫЛКА НА УЧЕБНЫЙ ПРОЕКТ"
+    qr_caption_font = load_font(17, bold=True)
+    qr_caption_width = text_width(draw, qr_caption, qr_caption_font)
+    draw.text(
+        ((PAPER_WIDTH - qr_caption_width) // 2, y),
+        qr_caption,
+        font=qr_caption_font,
+        fill=MUTED,
+    )
+    y += 27
+    qr_image = make_demo_link_qr(str(getattr(cfg, "QR_URL", "")))
+    canvas.paste(
+        qr_image,
+        ((PAPER_WIDTH - qr_image.width) // 2, y),
+    )
+    y += qr_image.height + 12
+
     footer = "НЕ ПОДТВЕРЖДАЕТ ОПЛАТУ ИЛИ ПОКУПКУ"
     footer_font = load_font(18, bold=True)
     fw = text_width(draw, footer, footer_font)
